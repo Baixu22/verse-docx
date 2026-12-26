@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verse DOCX Autonomy"
+  short_description: "Structured DOCX acceptance and native repair"
+  default_prompt: "Use $verse-docx-autonomy to inspect, verify, and safely repair this DOCX with structured evidence."
