@@ -1,0 +1,20 @@
+{
+  "name": "@verse/docx-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.mjs",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "test:corpus": "node test/corpus.mjs",
+    "start": "node cli.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@superdoc/sdk": "2.26.0",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@hocuspocus/server": "2.15.3"
+  }
+}

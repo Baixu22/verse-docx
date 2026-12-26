@@ -4,6 +4,8 @@
   "license": "AGPL-3.0",
   "packageManager": "pnpm@11.24.0",
   "scripts": {
+    "docx": "node apps/docx-agent/cli.mjs",
+    "test:docx-agent": "pnpm --filter @verse/docx-agent test",
     "ci:local": "node scripts/oss-local-ci.mts",
     "test": "node scripts/test.mts",
     "test:layout-contracts": "node scripts/test-layout-contracts.mts",

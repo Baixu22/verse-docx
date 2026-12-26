@@ -1,0 +1,89 @@
+{
+  "rules": [
+    {
+      "id": "title-and-scope-text",
+      "kind": "requiredText",
+      "args": {
+        "patterns": [
+          { "text": "安徽科技学院本科生毕业论文（设计）开题报告书" },
+          { "text": "典型案例验证" },
+          { "text": "系统总体架构" }
+        ]
+      }
+    },
+    {
+      "id": "required-outline",
+      "kind": "outline",
+      "args": {
+        "exactOrder": true,
+        "items": [
+          "一、研究背景和意义",
+          "二、国内外研究现状",
+          "三、主要内容、研究方法和思路",
+          "四、总体安排和进度"
+        ]
+      }
+    },
+    {
+      "id": "cover-fields-have-values",
+      "kind": "tableLabels",
+      "args": {
+        "tableOrdinal": 0,
+        "labels": ["题目", "学生姓名", "指导教师", "职称", "校外导师"]
+      }
+    },
+    {
+      "id": "citation-numbering",
+      "kind": "numbering",
+      "args": {
+        "pattern": "\\[(\\d+)\\]",
+        "start": 1,
+        "end": 14,
+        "contiguous": true
+      }
+    },
+    {
+      "id": "figure-and-table-numbering",
+      "kind": "captions",
+      "args": {
+        "items": [
+          { "id": "figures", "prefix": "图", "start": 1, "contiguous": true, "requireImages": true },
+          { "id": "tables", "prefix": "表", "start": 1, "contiguous": true }
+        ]
+      }
+    },
+    {
+      "id": "geometry-and-page-estimate",
+      "kind": "layout",
+      "args": {
+        "requireValidGeometry": true,
+        "maxEstimatedPages": 3,
+        "allowOverflow": true
+      }
+    },
+    {
+      "id": "required-document-counts",
+      "kind": "counts",
+      "args": { "field": "headings", "min": 15 }
+    },
+    {
+      "id": "schedule-table-is-complete",
+      "kind": "emptyCells",
+      "args": { "tableOrdinal": 4, "max": 0 }
+    },
+    {
+      "id": "schedule-dates-are-ordered",
+      "kind": "dateOrder",
+      "args": { "tableOrdinal": 4, "column": 0 }
+    },
+    {
+      "id": "section-geometry",
+      "kind": "sectionGeometry",
+      "args": {
+        "minSections": 1,
+        "requireValidGeometry": true
+      }
+    }
+  ],
+  "includeEvidence": true
+}

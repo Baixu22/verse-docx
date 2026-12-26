@@ -1,0 +1,64 @@
+{
+  "rules": [
+    {
+      "id": "word-pagination",
+      "kind": "pagination",
+      "args": {
+        "minPages": 1,
+        "requireMappedBlocks": true
+      }
+    },
+    {
+      "id": "toc-integrity",
+      "kind": "toc",
+      "severity": "warning",
+      "args": {
+        "required": false,
+        "minEntries": 0,
+        "verifyPageTargets": true
+      }
+    },
+    {
+      "id": "cross-reference-integrity",
+      "kind": "crossReferences",
+      "args": {
+        "requireAny": true,
+        "requireListed": true,
+        "requireCached": true,
+        "requirePageMatch": true,
+        "maxUnresolved": 0
+      }
+    },
+    {
+      "id": "figure-and-table-captions",
+      "kind": "captions",
+      "args": {
+        "items": [
+          { "id": "figures", "prefix": "图", "start": 1, "contiguous": true, "requireImages": true },
+          { "id": "tables", "prefix": "表", "start": 1, "contiguous": true }
+        ]
+      }
+    },
+    {
+      "id": "image-anchor-integrity",
+      "kind": "imageAnchors",
+      "args": {
+        "minImages": 2,
+        "requireAnchored": true,
+        "requireCaption": true,
+        "requireSamePage": true,
+        "requireCaptionBelow": true,
+        "kinds": ["inline", "floating"]
+      }
+    },
+    {
+      "id": "section-geometry",
+      "kind": "sectionGeometry",
+      "args": {
+        "minSections": 1,
+        "requireValidGeometry": true
+      }
+    }
+  ],
+  "includeEvidence": true
+}

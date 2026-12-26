@@ -1,0 +1,66 @@
+{
+  "rules": [
+    {
+      "id": "title-paragraph-format",
+      "kind": "paragraphFormat",
+      "args": {
+        "items": [
+          {
+            "text": "安徽科技学院本科生毕业论文（设计）开题报告书",
+            "where": { "direct.alignment": "center" },
+            "min": 1,
+            "max": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "cover-table-structure",
+      "kind": "tableStructure",
+      "args": {
+        "items": [
+          {
+            "tableOrdinal": 0,
+            "rows": 8,
+            "columns": 6,
+            "minCoverage": 1,
+            "cells": [
+              { "row": 0, "column": 0, "text": "题　　目" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "cross-reference-fields",
+      "kind": "fieldIntegrity",
+      "args": {
+        "types": ["REF"],
+        "min": 1,
+        "requireComplete": true,
+        "requireCached": true,
+        "requireListed": true
+      }
+    },
+    {
+      "id": "figure-caption-anchors",
+      "kind": "mediaAccessibility",
+      "args": {
+        "minImages": 2,
+        "requireAlt": false,
+        "requireCaption": true,
+        "requireSamePage": true,
+        "requireCaptionBelow": true,
+        "kinds": ["inline", "floating"]
+      }
+    },
+    {
+      "id": "citation-number-coverage",
+      "kind": "citationCoverage",
+      "args": {
+        "requireAllReferenced": true
+      }
+    }
+  ],
+  "includeEvidence": true
+}

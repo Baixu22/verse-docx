@@ -1,0 +1,41 @@
+{
+  "version": "new",
+  "details": true,
+  "steps": [
+    { "op": "create.heading", "args": { "level": 1, "text": "材料清单" } },
+    { "op": "create.paragraph", "args": { "text": "本批材料共 18 件。" } },
+    { "op": "create.table", "args": { "rows": 2, "columns": 2 } },
+    {
+      "op": "tables.setCellText",
+      "bind": { "nodeId": "2.table.nodeId" },
+      "args": { "rowIndex": 0, "columnIndex": 0, "text": "类别" }
+    },
+    {
+      "op": "tables.setCellText",
+      "bind": { "nodeId": "2.table.nodeId" },
+      "args": { "rowIndex": 0, "columnIndex": 1, "text": "数量" }
+    },
+    {
+      "op": "tables.setCellText",
+      "bind": { "nodeId": "2.table.nodeId" },
+      "args": { "rowIndex": 1, "columnIndex": 0, "text": "样品" }
+    },
+    {
+      "op": "tables.setCellText",
+      "bind": { "nodeId": "2.table.nodeId" },
+      "args": { "rowIndex": 1, "columnIndex": 1, "text": "18" }
+    }
+  ],
+  "after": [
+    { "id": "heading", "op": "verse.overview", "path": "outline.items.0.text", "expect": "材料清单" },
+    {
+      "id": "quantity",
+      "op": "verse.table",
+      "bind": { "nodeId": "2.table.nodeId" },
+      "args": { "column": 1 },
+      "path": "items.*.text",
+      "expect": ["数量", "18"]
+    },
+    { "id": "text", "op": "verse.find", "args": { "text": "本批材料共 18 件。" }, "path": "total", "expect": 1 }
+  ]
+}

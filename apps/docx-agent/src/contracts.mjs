@@ -1,0 +1,443 @@
+import { z } from 'zod';
+
+const id = z.string().min(1);
+const index = z.int().nonnegative();
+const object = z.record(z.string(), z.unknown());
+const pagination = { offset: index.default(0), limit: z.int().min(1).max(100).default(10) };
+const scope = { in: object.optional().describe('SDK story locator. Defaults to body.') };
+const anchor = z.strictObject({
+  text: id,
+  blockId: id.optional(),
+  start: index.optional(),
+  ...scope,
+});
+const query = {
+  op: id.describe('Exact name from catalog, without doc.'),
+  args: object.default({}),
+  path: id.optional().describe('Dot path into the full result. Use numeric indices or * for every array element.'),
+};
+const check = (extras = {}) =>
+  z
+    .strictObject({
+      ...query,
+      ...extras,
+      id: id.optional(),
+      expect: z.unknown().optional().describe('A literal expected value. Use either expect or expectFrom.'),
+      expectFrom: z.strictObject(query).optional().describe('Compare with another observation in this same revision.'),
+      compare: z
+        .enum(['eq', 'contains', 'gte', 'lte', 'every'])
+        .default('eq')
+        .describe('every checks a complete nonempty array, following pages of verse views from offset zero.'),
+      tolerance: z.number().nonnegative().optional().describe('Absolute tolerance for numeric eq or every.'),
+    })
+    .refine(
+      (v) => (v.expect !== undefined) !== (v.expectFrom !== undefined),
+      'Specify exactly one of expect and expectFrom.',
+    );
+const checks = z.array(check()).min(1).max(100);
+const bind = z
+  .record(id, z.string().regex(/^\d+\..+/))
+  .optional()
+  .describe('Fill an argument from an earlier SDK receipt, e.g. {"nodeId":"0.table.nodeId"}. Steps are zero-based.');
+const step = z.strictObject({
+  op: id,
+  args: object.default({}),
+  bind,
+  anchor: anchor.optional().describe('Bind target from a single exact text match immediately before this operation.'),
+});
+
+const formatScope = {
+  ...scope,
+  ...pagination,
+  styleId: id.optional(),
+  blockId: id.optional(),
+  keys: z.array(id).min(1).default(['fontFamily', 'fontSizePt', 'bold', 'italic']),
+};
+const repairPlan = z.strictObject({
+  styleId: id.optional(),
+  blockId: id.optional(),
+  in: object.optional(),
+  where: object.optional(),
+  keys: z.array(id).min(1).optional(),
+  inline: object.describe('Inline format properties passed to format.apply. Set a property to null to clear it.'),
+  offset: index.default(0),
+  limit: z.int().min(1).max(100).default(100),
+});
+const paragraphPatch = z.strictObject({
+  styleId: id.optional(),
+  alignment: z.enum(['left', 'center', 'right', 'justify', 'distribute']).optional(),
+  indentation: object.optional(),
+  spacing: object.optional(),
+  keep: object.optional(),
+  flow: object.optional(),
+  outlineLevel: z.int().min(0).max(9).nullable().optional(),
+});
+const paragraphRepairPlan = z.strictObject({
+  text: id.optional(),
+  regex: z.boolean().default(false),
+  styleId: id.optional(),
+  type: z.enum(['paragraph', 'heading']).optional(),
+  tableOrdinal: index.optional(),
+  where: object.optional(),
+  patch: paragraphPatch,
+  offset: index.default(0),
+  limit: z.int().min(1).max(100).default(100),
+});
+const mediaRepairPlan = z.strictObject({
+  exact: z.boolean().default(false),
+  onlyMissing: z.boolean().default(true),
+  altFrom: z.enum(['caption', 'provided']).default('caption'),
+  descriptions: z.record(z.string(), id).optional(),
+  offset: index.default(0),
+  limit: z.int().min(1).max(100).default(100),
+});
+const captionRepairPlan = z.strictObject({
+  label: id.optional(),
+  text: id.optional(),
+  regex: z.boolean().default(false),
+  where: object.optional(),
+  patch: z.strictObject({ text: id }),
+  offset: index.default(0),
+  limit: z.int().min(1).max(100).default(100),
+});
+const tocRepairPlan = z.strictObject({
+  mode: z.enum(['all', 'pageNumbers']).default('all'),
+  tableOrdinal: index.optional(),
+  offset: index.default(0),
+  limit: z.int().min(1).max(100).default(100),
+});
+const listRepairPlan = z.strictObject({
+  listId: id.optional(),
+  text: id.optional(),
+  regex: z.boolean().default(false),
+  kind: z.enum(['ordered', 'bullet']).optional(),
+  level: z.int().min(0).max(8).optional(),
+  where: object.optional(),
+  patch: z.strictObject({
+    level: z.int().min(0).max(8).optional(),
+    kind: z.enum(['ordered', 'bullet']).optional(),
+    value: z.int().positive().nullable().optional(),
+  }),
+  offset: index.default(0),
+  limit: z.int().min(1).max(100).default(100),
+});
+const sectionRepairPlan = z.strictObject({
+  sectionIndex: index.optional(),
+  where: object.optional(),
+  patch: z.strictObject({
+    margins: z.strictObject({
+      top: z.number().optional(),
+      right: z.number().optional(),
+      bottom: z.number().optional(),
+      left: z.number().optional(),
+      gutter: z.number().optional(),
+    }).optional(),
+    columns: z.strictObject({
+      count: z.int().positive().optional(),
+      gap: z.number().nonnegative().optional(),
+      equalWidth: z.boolean().optional(),
+    }).optional(),
+  }),
+  offset: index.default(0),
+  limit: z.int().min(1).max(100).default(100),
+});
+const acceptanceRule = z.strictObject({
+  id,
+  kind: z.enum([
+    'requiredText',
+    'outline',
+    'tableLabels',
+    'numbering',
+    'captions',
+    'layout',
+    'pagination',
+    'toc',
+    'crossReferences',
+    'imageAnchors',
+    'counts',
+    'emptyCells',
+    'dateOrder',
+    'paragraphFormat',
+    'tableStructure',
+    'fieldIntegrity',
+    'mediaAccessibility',
+    'citationCoverage',
+    'listIntegrity',
+    'sectionGeometry',
+  ]),
+  severity: z.enum(['error', 'warning', 'info']).default('error'),
+  args: object.default({}),
+});
+export const views = {
+  'verse.overview': ['Counts and paged outline without document paths or capabilities.', z.strictObject(pagination)],
+  'verse.paragraph': [
+    'Inspect a body paragraph or heading by blockId, including table paragraphs. Returns paragraph properties and the referenced style without inline text.',
+    z.strictObject({ blockId: id }),
+  ],
+  'verse.style': [
+    'Style definition, resolved properties and inheritance sources. Use styles.getCatalog for IDs.',
+    z.strictObject({
+      id,
+      type: z.enum(['paragraph', 'character', 'table']).default('paragraph'),
+    }),
+  ],
+  'verse.find': [
+    'Case-sensitive text search with reusable anchors, context and optional run-level styles.',
+    z.strictObject({
+      ...scope,
+      ...pagination,
+      text: id,
+      blockId: id.optional(),
+      regex: z.boolean().default(false),
+      runs: z.boolean().default(false),
+      context: z.int().min(0).max(160).default(36),
+    }),
+  ],
+  'verse.format': [
+    'Resolve one anchor. Read direct and effective properties separately, including mixed and unset states.',
+    anchor.extend({
+      keys: z.array(id).min(1).optional(),
+    }),
+  ],
+  'verse.profile': [
+    'Group text runs by paragraph style and effective formatting. Includes missing data and example locations.',
+    z.strictObject(formatScope),
+  ],
+  'verse.ranges': [
+    'Find exact ranges by effective properties. Use where with a profile row’s values. Request anchors to include matched text for edits.',
+    z.strictObject({
+      ...formatScope,
+      where: object.optional(),
+      anchors: z.boolean().default(false),
+    }),
+  ],
+  'verse.table': [
+    'Select a table by nodeId. Read logical cell coordinates, spans, paragraph IDs and text. Zero-based.',
+    z.strictObject({
+      ...pagination,
+      nodeId: id,
+      row: index.optional(),
+      column: index.optional(),
+    }),
+  ],
+  'verse.references': [
+    'Check REF, PAGEREF and NOTEREF targets. Separate cached results from discovery text.',
+    z.strictObject(pagination),
+  ],
+  'verse.layout': [
+    'Quantify section geometry and resolved flow metrics without assuming a template. Estimated line and page values are explicitly marked as estimates.',
+    z.strictObject({ ...pagination, includeBlocks: z.boolean().default(false) }),
+  ],
+  'verse.render': [
+    'Render the DOCX through Microsoft Word COM and return exact PDF pagination, page geometry, paragraph-to-page mapping, field results, table-of-contents entries, captions and image anchors.',
+    z.strictObject({
+      ...pagination,
+      includeRawParagraphs: z.boolean().default(false),
+      includeRawRelations: z.boolean().default(false),
+      timeoutMs: z.int().min(1000).max(600000).default(180000),
+    }),
+  ],
+  'verse.relations': [
+    'Build a compact graph of document relationships and report unresolved targets for fields, references, captions, contents, citations, links and media.',
+    z.strictObject({ ...pagination, kind: id.optional(), includeData: z.boolean().default(true) }),
+  ],
+  'verse.repairPlan': [
+    'Generate anchored format.apply steps from caller-provided effective-format predicates. The plan is inspectable and does not mutate the document.',
+    repairPlan,
+  ],
+  'verse.content': [
+    'Flatten document blocks with stable IDs and nested-table coordinates. Filter by block type, table ordinal or text without losing the source location.',
+    z.strictObject({
+      ...pagination,
+      type: z.enum(['all', 'paragraph', 'heading']).default('all'),
+      tableOrdinal: index.optional(),
+      text: id.optional(),
+      regex: z.boolean().default(false),
+      nonEmpty: z.boolean().default(false),
+    }),
+  ],
+  'verse.paragraphs': [
+    'Return a low-noise paragraph inventory with text, style, table coordinates and direct/resolved paragraph properties.',
+    z.strictObject({
+      ...pagination,
+      text: id.optional(),
+      regex: z.boolean().default(false),
+      styleId: id.optional(),
+      type: z.enum(['paragraph', 'heading']).optional(),
+      tableOrdinal: index.optional(),
+      nonEmpty: z.boolean().default(false),
+      includeProperties: z.boolean().default(true),
+      maxText: z.int().min(20).max(4000).default(400),
+    }),
+  ],
+  'verse.fields': [
+    'Return normalized field evidence including story, instruction, cached result, target and bookmark resolution.',
+    z.strictObject({
+      ...pagination,
+      fieldType: id.optional(),
+      story: id.optional(),
+      target: id.optional(),
+      requireTarget: z.boolean().default(false),
+    }),
+  ],
+  'verse.media': [
+    'Return normalized image evidence with accessibility properties, placement, anchor and optional exact Word page data.',
+    z.strictObject({
+      ...pagination,
+      exact: z.boolean().default(false),
+      includeData: z.boolean().default(true),
+      timeoutMs: z.int().min(1000).max(600000).default(180000),
+    }),
+  ],
+  'verse.captions': [
+    'Return normalized caption evidence with label, compound number text, paragraph location, image candidates and optional exact page data.',
+    z.strictObject({
+      ...pagination,
+      label: id.optional(),
+      exact: z.boolean().default(false),
+      timeoutMs: z.int().min(1000).max(600000).default(180000),
+    }),
+  ],
+  'verse.toc': [
+    'Return normalized table-of-contents entries and display configuration, using native SDK entries and optional exact Word page targets.',
+    z.strictObject({
+      ...pagination,
+      exact: z.boolean().default(false),
+      includeEntries: z.boolean().default(true),
+      timeoutMs: z.int().min(1000).max(600000).default(180000),
+    }),
+  ],
+  'verse.crossReferences': [
+    'Return normalized REF, PAGEREF and NOTEREF evidence with bookmark resolution, cached values and optional exact page comparisons.',
+    z.strictObject({
+      ...pagination,
+      types: z.array(id).default(['REF', 'PAGEREF', 'NOTEREF']),
+      exact: z.boolean().default(false),
+      timeoutMs: z.int().min(1000).max(600000).default(180000),
+    }),
+  ],
+  'verse.paragraphRepairPlan': [
+    'Generate safe paragraph-level SDK steps from text, style and property predicates. The plan does not mutate the document.',
+    paragraphRepairPlan,
+  ],
+  'verse.mediaRepairPlan': [
+    'Generate images.setAltText steps from exact image-caption evidence or caller-provided descriptions.',
+    mediaRepairPlan,
+  ],
+  'verse.captionRepairPlan': [
+    'Generate captions.update steps for matching captions without mutating the document.',
+    captionRepairPlan,
+  ],
+  'verse.tocRepairPlan': [
+    'Generate toc.update steps for matching tables of contents without mutating the document.',
+    tocRepairPlan,
+  ],
+  'verse.lists': [
+    'Return normalized list-item evidence with sequence IDs, nesting levels, markers, ordinal paths and optional numbering state.',
+    z.strictObject({
+      ...pagination,
+      in: object.optional(),
+      listId: id.optional(),
+      text: id.optional(),
+      regex: z.boolean().default(false),
+      kind: z.enum(['ordered', 'bullet']).optional(),
+      level: z.int().min(0).max(8).optional(),
+      includeState: z.boolean().default(false),
+    }),
+  ],
+  'verse.sections': [
+    'Return normalized section geometry, margins, columns, paragraph range and header/footer references.',
+    z.strictObject({
+      ...pagination,
+      sectionIndex: index.optional(),
+    }),
+  ],
+  'verse.listRepairPlan': [
+    'Generate native list mutation steps for matching list items without mutating the document.',
+    listRepairPlan,
+  ],
+  'verse.sectionRepairPlan': [
+    'Generate native section margin and column mutation steps without mutating the document.',
+    sectionRepairPlan,
+  ],
+  'verse.tables': [
+    'Enumerate logical tables, including nested tables, with row and column coverage, cell text, empty-cell counts and parent-table coordinates.',
+    z.strictObject({
+      ...pagination,
+      tableOrdinal: index.optional(),
+      includeCells: z.boolean().default(true),
+      maxCellText: z.int().min(20).max(4000).default(600),
+    }),
+  ],
+  'verse.acceptance': [
+    'Run caller-defined thesis and DOCX acceptance rules against complete structured evidence. Rules remain template-independent and return pass, fail or unknown with evidence.',
+    z.strictObject({
+      rules: z.array(acceptanceRule).min(1).max(100),
+      includeEvidence: z.boolean().default(true),
+    }),
+  ],
+};
+
+export const tools = {
+  catalog: [
+    'Discover operations by group, words or name. Get exact parameters with op, then nested constraints with param.',
+    z.strictObject({
+      ...pagination,
+      search: id.optional(),
+      mode: z.enum(['read', 'write']).optional(),
+      op: id.optional(),
+      param: id.optional(),
+      path: id.optional().describe('Project a nested field from a parameter or catalog response.'),
+    }),
+  ],
+  read: [
+    'Read a native operation or use the verse overview, search, formatting, layout, relation and repair-plan views.',
+    z.strictObject({
+      ...query,
+      pick: z
+        .array(id)
+        .min(1)
+        .optional()
+        .describe('Keep only these fields on the selected object or each row of a selected array.'),
+    }),
+  ],
+  audit: [
+    'Check typed expectations against complete read results. Unknown evidence never passes. Use details for passing observations.',
+    z.strictObject({
+      checks,
+      details: z.boolean().default(false),
+    }),
+  ],
+  edit: [
+    'Apply ordered SDK operations to the inspected version. Supply at least one observable postcondition. File mode previews unless output is set.',
+    z.strictObject({
+      version: id,
+      steps: z.array(step).min(1).max(100).optional(),
+      plan: repairPlan.optional().describe('Generate steps from the current document using verse.repairPlan.'),
+      before: checks.optional(),
+      after: z.array(check({ bind })).min(1).max(100),
+      details: z.boolean().default(false).describe('Include observed postcondition values, even on success.'),
+      output: id.optional().describe('New .docx filename. Never overwrite the source.'),
+    }).refine((value) => Boolean(value.steps) !== Boolean(value.plan), 'Specify exactly one of steps or plan.'),
+  ],
+};
+
+export function fail(code, message, details) {
+  throw Object.assign(new Error(message), { code, details });
+}
+
+export function problem(error) {
+  const message =
+    error instanceof z.ZodError
+      ? error.issues
+          .slice(0, 4)
+          .map((i) => i.path.join('.') + ' ' + i.message)
+          .join(', ')
+      : error.message;
+  return { code: error.code ?? 'INVALID_REQUEST', message: String(message).slice(0, 550), details: error.details };
+}
+
+export function page(items, { offset, limit }) {
+  const next = offset + limit;
+  return { total: items.length, items: items.slice(offset, next), next: next < items.length ? next : undefined };
+}

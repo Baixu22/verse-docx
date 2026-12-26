@@ -170,9 +170,34 @@ from `main` before they reach stable, install the `next` tag, for example
 
 ## For AI agents
 
+Use the [Verse DOCX agent guide (中文)](apps/docx-agent/README.md) to inspect a document,
+discover SDK operations, verify edits on a reopened copy, or connect a local stdio MCP client.
+Run `node apps/docx-agent/cli.mjs --help` from the repository root.
+
 Start with [`llms.txt`](https://docs.superdoc.dev/llms.txt), or copy a
 [starter prompt](https://docs.superdoc.dev/#agent-prompts). Agents working in
 this repository start with [`AGENTS.md`](AGENTS.md).
+
+### Verse DOCX acceptance layer
+
+The repository includes a template-independent `@verse/docx-agent` layer for
+structured DOCX inspection, editing and acceptance. `verse.content` exposes
+stable blocks and nested-table coordinates, `verse.tables` exposes logical
+table coverage and cell evidence, `verse.lists` and `verse.sections` expose
+numbering and section geometry as structured records, and `verse.acceptance`
+executes caller-owned rules such as required sections, numbering, captions,
+table completeness, list integrity, section geometry, layout geometry and
+ordered dates. Repair-plan views generate native SDK list, paragraph and
+section operations from document evidence. Rules are supplied as JSON, so an
+agent can inspect and repair a document without knowing a particular
+university template.
+
+See the [Chinese agent guide](apps/docx-agent/README.md) and the real opening
+report rule set at
+[`examples/thesis/opening-report.acceptance.json`](examples/thesis/opening-report.acceptance.json).
+Word-specific pagination and object-anchor checks use
+[`examples/thesis/opening-report.exact.acceptance.json`](examples/thesis/opening-report.exact.acceptance.json)
+and [`verify-opening-report.mjs`](examples/thesis/verify-opening-report.mjs).
 
 <details>
 <summary>Documentation, tool discovery, and usage rules</summary>

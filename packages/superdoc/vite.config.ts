@@ -348,6 +348,7 @@ export default defineConfig(({ mode, command }): UserConfig => {
       },
     },
     optimizeDeps: {
+      ...(isDev ? { entries: ['index.html'] } : {}),
       include: ['yjs', '@hocuspocus/provider'],
       rollupOptions: {
         plugins: [nodeStdlibEntriesPlugin()],

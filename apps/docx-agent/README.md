@@ -1,0 +1,278 @@
+# Verse DOCX Agent
+
+这套工具让 Agent 先定位文档中的对象，再用 SuperDoc SDK 读取、编辑和验收。规则来自调用方提供的目标、文档中的样式和实际内容。工具本身没有固定模板、字体、页边距或章节名称。
+
+## 在仓库根目录运行
+
+使用仓库的 Node.js 和 pnpm 环境。首次安装依赖可运行 `pnpm install --frozen-lockfile --filter @verse/docx-agent`。本包使用已发布的 `@superdoc/sdk@2.26.0`，可独立于前端开发服务器运行。
+
+```powershell
+node apps/docx-agent/cli.mjs --help
+node apps/docx-agent/cli.mjs schema edit
+node apps/docx-agent/cli.mjs edit --new '@apps/docx-agent/examples/new.json'
+```
+
+[新建文档示例](examples/new.json) 生成标题、段落和表格，再填写四个单元格。最后检查标题、数量列和正文。省略 `output` 时会在临时目录完成保存和重开验收，返回 `status: "preview"`。要保留文件，可在请求顶层加入 `"output": "材料清单.docx"`。
+
+现有文件可以从一次小范围查询开始。以下 PowerShell 示例使用仓库内的样式继承样本。
+
+```powershell
+$cli = 'apps/docx-agent/cli.mjs'
+$file = 'apps/docs/public/fixtures/word-compatibility/3-08-style-inheritance.docx'
+node $cli catalog $file
+'{"search":"tables","mode":"write","limit":3}' | node $cli catalog $file -
+'{"op":"verse.overview"}' | node $cli read $file -
+'{"op":"verse.find","args":{"text":"I am Child Style"}}' | node $cli read $file -
+```
+
+每条命令只输出一份 JSON 结果。也可用 `pnpm docx` 代替 `node apps/docx-agent/cli.mjs`。请求可以用 JSON 参数、`@文件路径` 或标准输入 `-` 传入。Windows PowerShell 5.1 写入非 ASCII 内容时，建议使用 UTF-8 请求文件。退出码 0 为执行成功，1 为请求或编辑失败，2 为独立验收存在失败或证据不足。
+
+## Agent 的四个入口
+
+| CLI | MCP | 建议调用时机 |
+| --- | --- | --- |
+| `catalog` | `docx_catalog` | 先按读写类别和名称检索，选好操作再获取参数与字段约束 |
+| `read` | `docx_read` | 读概览、定位文本、查看格式来源、提取指定对象或字段 |
+| `audit` | `docx_audit` | 在同一文档版本下批量比较值，默认只返回异常项 |
+| `edit` | `docx_edit` | 执行有顺序的操作，检查修改结果，文件模式可预演或另存 |
+
+操作目录取自当前 SDK 描述、文档能力和绑定句柄上的方法。先用 `{"search":"format","mode":"write"}`，再用 `{"op":"format.apply"}`，必要时请求 `{"op":"format.apply","param":"inline","path":"parameter.schema.properties.fontSize"}`。原生参数名后的 `!` 表示必填。会话、文件路径、预演和版本由外层管理。图片源使用内联 `data:image/`，模板源使用 `base64`。
+
+读操作支持 `path` 和 `pick`。例如以下请求只提取表格 ID 和顺序。
+
+```json
+{
+  "op": "blocks.list",
+  "args": { "nodeTypes": ["table"] },
+  "path": "blocks",
+  "pick": ["nodeId", "ordinal"]
+}
+```
+
+路径使用点号分层，数字从 0 开始，`*` 遍历数组。单次视图默认返回 10 项，最多 100 项。将 `next` 传入下一次的 `args.offset`。CLI 和 MCP 默认把超过 8,000 个字符的响应换成带 `truncated` 的摘要。此时缩小路径、字段或窗口，CLI 也可在请求后加 `--full`。验收始终在输出裁剪之前计算。
+
+## 按问题取得证据
+
+| 视图 | 输入 | 返回信息 |
+| --- | --- | --- |
+| `verse.overview` | 可选分页 | 文档计数和大纲，长文先读这一项 |
+| `verse.find` | `text`，可选 `blockId`、`regex`、`context`、`runs` | 区分大小写的命中、段落 ID、起止位置和短上下文。单段命中附可复用的 `anchor` |
+| `verse.paragraph` | `blockId` | 正文或表格内段落的直接属性、SDK 解析值、引用样式属性和段落默认值 |
+| `verse.format` | 文本锚点，可选 `keys` | 选区的直接格式和生效格式，保留混合值、空值等状态 |
+| `verse.style` | `id`，可选 `type` | 段落、字符或表格样式的定义、继承链、字体槽位和属性来源 |
+| `verse.profile` | 可选 `styleId`、`blockId`、`keys` | 按段落样式和生效格式组合汇总文字片段，列出次数、样例位置和缺项 |
+| `verse.ranges` | 同上，可加 `where`、`anchors` | 逐个列出符合条件的区间，包含段落 ID、起止位置、格式值和来源。默认省略正文 |
+| `verse.table` | `nodeId`，可选 `row`、`column` | 单元格起始行列、跨行跨列、段落 ID 和纯文本。嵌套表格按 SDK 提供的段落顺序展开，多段单元格附 `blockIds` |
+| `verse.references` | 可选分页 | REF、PAGEREF 和 NOTEREF 对应的书签、字段摘要值和原始缓存值 |
+| `verse.layout` | 可选 `includeBlocks` 和分页 | 章节页面尺寸、边距、栏数、可用区域、解析后的段落流属性以及估算行数和页数 |
+| `verse.relations` | 可选 `kind`、`includeData` 和分页 | 书签、域、交叉引用、题注、目录、引用、图片、超链接和章节关系图，列出未解析和证据不足的边 |
+| `verse.repairPlan` | `where`、`keys`、`inline` | 根据调用方给出的生效格式条件生成带文字锚点的 `format.apply` 步骤，不修改文档 |
+| `verse.content` | `type`、`tableOrdinal`、`text`、`nonEmpty` | 从 SDK 提取结果中返回稳定块 ID、标题层级和嵌套表格坐标，适合给 RAG 或验收器提供低噪声上下文 |
+| `verse.paragraphs` | `text`、`regex`、`styleId`、`type`、`tableOrdinal`、`includeProperties` | 返回段落和标题的文本、样式、表格坐标、直接属性、生效属性、样式属性和文档默认值，适合做精确的段落规则匹配 |
+| `verse.tables` | `tableOrdinal`、`includeCells` | 枚举逻辑表格，返回行列覆盖、空单元格、单元格块 ID、文本和父表坐标，支持嵌套表格 |
+| `verse.fields` | `fieldType`、`story`、`target`、`requireTarget` | 统一返回域类型、指令、缓存结果、目标书签、完整性和目标解析状态，减少 Agent 解析原始域 XML 的需要 |
+| `verse.media` | `exact`、`includeData` | 返回图片的 alt 文本、占位 alt、题注、布局、锚定段落和可选 Word COM 精确页码。关闭 `exact` 时使用 SDK 图片清单和文档题注顺序，避免不必要的 COM 启动 |
+| `verse.captions` | `label`、`exact` | 返回题注标签、复合编号文本、题注段落、图片候选和可选精确页码。编号保留 `3-1` 这类原始文本 |
+| `verse.toc` | `exact`、`includeEntries` | 返回目录配置、目录项、显示页码和可选的正文目标页，避免 Agent 解析目录域的原始指令 |
+| `verse.crossReferences` | `types`、`exact` | 返回 REF、PAGEREF 和 NOTEREF 的目标、缓存值、书签解析和可选页码比较 |
+| `verse.acceptance` | `rules`、`includeEvidence` | 执行调用方定义的模板无关验收规则，返回 `passed`、`failed`、`unknown` 和可回读证据 |
+| `verse.paragraphRepairPlan` | `text`、`regex`、`styleId`、`where`、`patch` | 根据段落文本、样式或属性条件生成 `styles.paragraph.*` 和 `format.paragraph.*` SDK 步骤，不修改文档 |
+| `verse.mediaRepairPlan` | `exact`、`onlyMissing`、`altFrom`、`descriptions` | 根据题注或调用方提供的描述生成 `images.setAltText` 步骤，返回已跳过图片和生成依据 |
+| `verse.captionRepairPlan` | `label`、`text`、`where`、`patch.text` | 根据题注标签或文本生成 `captions.update` 步骤，保留题注地址和原始编号证据 |
+| `verse.tocRepairPlan` | `mode`、`tableOrdinal` | 根据目录清单生成 `toc.update` 步骤，可只更新页码或重建全部目录 |
+| `verse.lists` | `listId`、`text`、`kind`、`level`、`includeState` | 返回列表项、序列 ID、标记文本、序号路径、层级和可选 `lists.getState` 编号证据 |
+| `verse.sections` | `sectionIndex` | 返回节的页面尺寸、边距、栏配置、段落范围、页眉页脚引用和可用排版区域 |
+| `verse.listRepairPlan` | `text`、`where`、`patch` | 根据实际列表项生成 `lists.setLevel`、`lists.setType`、`lists.setValue` 步骤，不修改文档 |
+| `verse.sectionRepairPlan` | `sectionIndex`、`where`、`patch` | 根据节的实际地址生成 `sections.setPageMargins` 和 `sections.setColumns` 步骤，不修改文档 |
+
+### 真实论文验收规则
+
+规则由调用方提供，工具不内置学校模板。仓库附带开题报告示例 [opening-report.acceptance.json](../../examples/thesis/opening-report.acceptance.json)，覆盖标题和章节、封面表格字段、引用编号、图表题注、几何排版、文档计数、进度表空单元格和日期顺序。
+
+细粒度规则包括 `paragraphFormat`、`tableStructure`、`fieldIntegrity`、`mediaAccessibility`、`citationCoverage`、`listIntegrity` 和 `sectionGeometry`。这些规则只依赖调用方提供的条件，不假设学校的标题名称、字体或版式。`fieldIntegrity` 会检查域是否完整、是否有缓存结果以及交叉引用目标是否存在。`mediaAccessibility` 会区分真实 alt 文本和 Word 默认的 `Picture 1` 占位文本。`citationCoverage` 会对比正文 REF 域与参考文献 SEQ 域的编号集合。`listIntegrity` 检查列表序列、层级路径、标记和指定项。`sectionGeometry` 检查节的有效可用区域、边距和栏配置。
+
+需要把 Word 的真实分页纳入验收时，使用 [opening-report.exact.acceptance.json](../../examples/thesis/opening-report.exact.acceptance.json)。它把精确分页、目录、交叉引用、题注和图片锚点放在同一轮检查中。规则仍由调用方决定，`minPages`、题注前缀、是否要求目录以及图片类型都可以替换。
+
+```powershell
+$file = '面向商户经营数据分析的智能报表系统_柏旭_开题报告.docx'
+$rules = Get-Content examples/thesis/opening-report.acceptance.json -Raw
+$request = @{ op = 'verse.acceptance'; args = ($rules | ConvertFrom-Json) } | ConvertTo-Json -Depth 20
+$request | node apps/docx-agent/cli.mjs read $file - --full
+```
+
+真实 Word 渲染使用 Microsoft Word COM。下面的脚本会打开输入副本、更新域和目录、重新分页、导出 PDF，再把段落、页码、域、目录项、题注、图片锚点和 PDF SHA-256 写入同一份验收结果。
+
+```powershell
+node examples/thesis/verify-opening-report.mjs `
+  '面向商户经营数据分析的智能报表系统_柏旭_开题报告.docx' `
+  examples/thesis/opening-report.exact.acceptance.json `
+  opening-report.exact.result.json
+```
+
+精确证据包括 `engine`、`exact`、`pageCount`、`pdfSha256`、段落映射覆盖率、域缓存值、交叉引用目标、目录页码、题注所在页、图片锚定段落、题注相对位置和节的起止页。目录不存在时，`required: false` 会把它作为可解释的通过结果。最终论文可将其改成 `required: true`。
+
+规则结果适合由 Agent 继续决策。`failed` 表示证据充足且条件不满足，`unknown` 表示规则或宿主没有提供足够证据，`evidence` 保留命中的块、表格单元格、编号缺口和排版估算。
+
+`find`、`format`、`profile` 和 `ranges` 默认检查正文，可通过 `args.in` 传入 SDK 的 story 地址来指定页眉、页脚或注释等范围。`profile` 的 `fontSizePt` 和 `format` 的 `fontSize.value` 均以磅计。中文字体可查 `verse.style` 的 `resolvedRun.fonts.eastAsia`，拉丁字体可查 `ascii` 和 `hAnsi`。两者和最终排版时的字体替代是不同信息。
+
+段落返回的 `resolved` 只包含 SDK 实际解析的属性。查行距、缩进或对齐时可分别检查 `direct`、`resolved`、`styleProperties` 和 `defaults`。引用字段的 `listed` 说明书签清单中是否存在目标，`cached` 是文档中保存的值。核对真实页码仍需排版后的页序证据。
+
+## 排版量化和关系检查
+
+`verse.layout` 返回每个 section 的页面尺寸、方向、边距、栏数、可用宽高和块数量。块级结果包含解析字号、行距、估算行数、估算高度和 `keepWithNext` 等流属性。`estimatedLines` 和 `estimatedPages` 使用当前 DOCX 结构及 SDK 解析值计算，返回中的 `evidence` 和 `estimation` 会标明估算依据。它适合发现异常边距、无效可用区域、内容高度超出 section 以及可能影响分页的流属性。
+
+```json
+{
+  "op": "verse.layout",
+  "args": { "includeBlocks": true, "limit": 50 }
+}
+```
+
+需要检查文档关系时使用 `verse.relations`。每条边包含来源、目标、关系类型和证据状态。`resolved` 表示目标在当前文档清单中存在，`unresolved` 表示目标明确缺失，`unverified` 表示 SDK 没有提供足够的目标清单。引用源清单为空时，工具保留引用边并标记为 `unverified`，避免把证据缺失误判为引用错误。
+
+```json
+{
+  "op": "verse.relations",
+  "args": { "kind": "field", "includeData": false, "limit": 100 }
+}
+```
+
+### 精确分页和对象锚点
+
+`verse.render` 是只读的 Word COM 取证入口。它不依赖某个学校模板，返回真实页数、页面尺寸、段落到页的映射、书签、域、目录、题注、内嵌图片和浮动图片。`verse.acceptance` 会在同一轮复用渲染结果，交叉引用或目录需要额外原始证据时一次性加载对应故事范围和段落信息。
+
+```json
+{
+  "op": "verse.render",
+  "args": {
+    "includeRawParagraphs": true,
+    "includeRawRelations": true
+  }
+}
+```
+
+图片验收同时核对图片类型、锚定段落、题注是否存在、题注与图片是否同页以及题注是否位于图片下方。题注识别支持 `图 1`、`表 3-1`、`Figure 2` 和 `Fig. 2.4`，复合编号保留为 `numberText`，不会被错误转换成单个整数。目录页码同时支持阿拉伯数字和罗马数字，并把目录显示页码与正文目标页分开记录。
+
+## 由文档证据生成修复计划
+
+`verse.repairPlan` 让调用方只声明匹配条件和要写入的格式属性。工具读取实际区间，生成可重复定位的文字锚点，并返回匹配数、跳过原因和格式证据。它不包含字体、字号、章节名或学校模板。
+
+```json
+{
+  "op": "verse.repairPlan",
+  "args": {
+    "styleId": "ChildStyle",
+    "keys": ["fontSizePt"],
+    "where": { "fontSizePt": 14 },
+    "inline": { "bold": true }
+  }
+}
+```
+
+文件模式的 `edit` 可以直接接收同一个 `plan`，然后执行锚点解析、版本检查、修改和保存重开验收。仍需提供 `after`，让调用方决定什么结果才算完成。
+
+```json
+{
+  "version": "<source-sha256>",
+  "plan": {
+    "styleId": "ChildStyle",
+    "keys": ["fontSizePt"],
+    "where": { "fontSizePt": 14 },
+    "inline": { "bold": true }
+  },
+  "after": [{
+    "op": "verse.ranges",
+    "args": { "styleId": "ChildStyle", "keys": ["bold"], "where": { "bold": true }, "anchors": true },
+    "path": "total",
+    "expect": 1
+  }],
+  "output": "repaired.docx"
+}
+```
+
+### 从格式差异定位到可编辑文字
+
+1. 先用 `verse.profile` 查目标样式的格式分布。默认查看字体、字号、粗体和斜体。只查字号时设置 `"keys":["fontSizePt"]`。每组的 `count` 是格式区间数。
+2. 将要检查的分组的 `values` 交给 `verse.ranges` 的 `where`，保留原来的样式或段落筛选条件。每项属性都按类型和值精确匹配。加上 `"anchors":true` 可取得文字和位置，供 `verse.format` 回读或交给编辑步骤的 `anchor`。区间用 UTF-16 偏移表示，包含起点，不包含终点。
+3. 对照文档样式或调用方的要求确认需要修改的区间。用 `format.apply` 只写目标属性，在 `after` 中复查生效值。相同格式也可能有不同用途，例如标题、强调和公式。
+
+以下请求在仓库样本 `10-01-stored-fields.docx` 里查找域内的粗体区间。
+
+```json
+{
+  "op": "verse.ranges",
+  "args": { "keys": ["bold", "italic"], "where": { "bold": true }, "anchors": true, "limit": 5 }
+}
+```
+
+遇到特殊符号、域或控件时，SDK 可能把整段返回为空文字片段。工具会在原选区补查生效格式，沿完整字符的边界拆分混合值，再合并相邻的同值区间。每个待补查选区最多读取 129 次。无法解释的混合值会保留为空，并在 `gaps` 记录原因。
+
+`queryUnresolvedPages` 是初次查询未解析的结果批次数，`recoveredSelections` 是补查后属性齐全的原选区数，`splitSelections` 是其中需要拆分的选区数。检查 `unresolvedPages`、`missing`、`blocksWithoutRuns` 和 `gaps` 可定位仍缺少的证据。这里的分页指查询批次。
+
+## 让文档提供比较基准
+
+在 `3-08-style-inheritance.docx` 上运行以下 `audit` 请求。它会把目标文字的实际字号与指定段落样式的解析字号比较。修改样式时无需重写期望数字。
+
+```json
+{
+  "details": true,
+  "checks": [{
+    "id": "size-follows-style",
+    "op": "verse.format",
+    "args": { "text": "I am Child Style", "keys": ["fontSize"] },
+    "path": "effective.fontSize.value",
+    "expectFrom": { "op": "verse.style", "args": { "id": "ChildStyle" }, "path": "resolvedRun.fontSize" }
+  }]
+}
+```
+
+- 每项填写 `expect` 或 `expectFrom` 之一。支持严格相等 `eq`、包含 `contains`、数值上下界 `gte` 和 `lte`、逐项相等 `every`。数值相等可加绝对容差 `tolerance`。
+- 验收中使用 `items.*` 或 `outline.items.*` 时，工具从第 0 项遍历 `verse.*` 视图，`expectFrom` 也会完整读取。逐项检查 `every` 和数组差异会返回观察数、异常数和最多 5 个异常位置。原生操作返回的分页不完整时，应缩小选择范围或请求完整集合。
+- `passed` 表示满足条件，`failed` 表示实际值不符，`unknown` 表示无法取得完整证据。空数组的全称断言、缺失路径和缺少生效格式的全局一致性检查都会得到 `unknown`。所有条件通过时 `ok` 才为真。
+
+## 修改现有文件
+
+以下脚本使用前面的 `$cli` 和 `$file`。从查询结果直接取版本和定位信息，预演一次替换。
+
+```powershell
+$hit = '{"op":"verse.find","args":{"text":"I am Child Style"}}' | node $cli read $file - | ConvertFrom-Json
+$plan = @{
+  version = $hit.version
+  steps = @(@{ op = 'replace'; anchor = $hit.result.items[0].anchor; args = @{ text = 'I use Child Style' } })
+  after = @(
+    @{ op = 'verse.find'; args = @{ text = 'I use Child Style' }; path = 'total'; expect = 1 }
+    @{ op = 'verse.find'; args = @{ text = 'I am Child Style' }; path = 'total'; expect = 0 }
+  )
+}
+$plan | ConvertTo-Json -Depth 12 | node $cli edit $file -
+```
+
+确认预演后给 `$plan.output` 赋一个新文件名，再执行最后一行。输入文件版本采用 SHA-256，空白文档用 `new`。文件模式编辑副本，检查 `before`，依次执行 `steps`，在内存里和保存重开后分别执行 `after`。输出目录需要支持硬链接，目标文件已存在会返回 `EEXIST`。返回的 `version` 可用于继续修改已保存结果。
+
+- 文本重复时从 `verse.find` 选一条完整的 `anchor`。每步都会重新定位。旧版本、目标歧义、SDK 失败或验收证据不足都会阻止文件发布。
+- 原生操作可直接使用 SDK 的 `args`。支持修订的操作可设置 `changeMode: "tracked"`。需要联动新建对象时，用 `bind` 将早先回执的字段填入本步或验收项的参数。[示例](examples/new.json) 中的 `2.table.nodeId` 对应第 3 步创建的表格。
+- `changes` 比较原文和重开版本，`saveDifferences` 比较保存前和重开后。摘要包含计数、正文块、顺序及文字范围或格式变化。对页眉、脚注、域、图片、表格边框等目标，在 `after` 中指定对应的原生读操作和期望值。需要通过项的实测值时加 `details: true`。
+
+## 接入 MCP 和实时协作
+
+stdio 客户端启动命令为 `node`，参数依次传入本仓库的 `apps/docx-agent/cli.mjs` 绝对路径、`mcp` 和源 DOCX 绝对路径。新建文档将最后一项换成 `--new`。MCP 的 `output` 使用同目录下的单个文件名。在下一次调用中传 `from` 指定这个会话生成的文件，省略时使用初始源。MCP 不需要前端服务。
+
+已有 SDK 文档句柄可直接接入相同的四个入口。
+
+```js
+import { bindDocument } from './apps/docx-agent/src/index.mjs';
+
+const run = await bindDocument(client, doc);
+const { version, result } = await run('read', { op: 'verse.overview' });
+```
+
+实时协作使用句柄的修订号。调用 `run('edit', plan)` 直接修改共享文档，保存由宿主处理。每步检查当前版本，遇到冲突时按 `details.applied` 和当前内容重新规划。已经同步到对端的步骤会保留。需要独立文件预演时使用 `runFile(source, 'edit', plan)`。
+
+## 回归检查
+
+```powershell
+pnpm test:docx-agent
+pnpm --filter @verse/docx-agent test:corpus
+```
+
+第一组覆盖验收判定、定位、格式、表格、交叉引用、修订、批注、文件发布、MCP 和实时协作。第二组遍历仓库中的 Word 兼容性样本，核对操作目录、格式证据、表格和引用，并逐份验证源文件哈希。
