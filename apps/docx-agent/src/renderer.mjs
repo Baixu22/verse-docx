@@ -36,7 +36,7 @@ function isDrawingPlaceholder(text) {
  */
 export function parseCaptionText(text) {
   const value = normalizeText(text);
-  const match = /^(图|表|Figure|Table|Fig\.?|Tab\.?)\s*([0-9]+(?:\s*[-.]\s*[0-9]+)*)(?:\s|[：:.)）]|$)/iu.exec(value);
+  const match = /^(图|表|Figure|Table|Fig\.?|Tab\.?)\s*((?:[A-Z]\s*[-.]\s*)?[0-9]+(?:\s*[-.]\s*[0-9]+)*)(?:\s|[：:.)）]|$)/iu.exec(value);
   if (!match) return;
   const prefix = match[1].replace(/\.$/u, '');
   const numberText = match[2].replace(/\s+/gu, '');
@@ -46,16 +46,6 @@ export function parseCaptionText(text) {
     number: /^\d+$/u.test(numberText) ? Number(numberText) : undefined,
     kind: /^(?:图|Figure|Fig)$/iu.test(prefix) ? 'figure' : 'table',
   };
-}
-
-function captionDistance(image, caption) {
-  const pageDistance = Math.abs(Number(caption.page ?? 0) - Number(image.page ?? 0));
-  const paragraphDistance = Math.abs(Number(caption.paragraphIndex ?? 0) - Number(image.paragraphIndex ?? 0));
-  const isBelow =
-    caption.page === image.page &&
-    (caption.topPt === undefined || image.topPt === undefined || Number(caption.topPt) >= Number(image.topPt));
-  const directionPenalty = isBelow ? 0 : 25;
-  return pageDistance * 100 + paragraphDistance + directionPenalty;
 }
 
 function mapParagraphs(blocks, paragraphs) {
@@ -95,7 +85,7 @@ function mapParagraphs(blocks, paragraphs) {
   return { mapped, unmatched };
 }
 
-function attachAnchors(manifest, mapped) {
+export function attachAnchors(manifest, mapped) {
   const byParagraph = new Map(mapped.map((item) => [item.paragraphIndex, item]));
   const captions = [];
   for (const item of mapped) {
@@ -112,33 +102,37 @@ function attachAnchors(manifest, mapped) {
       imageCandidates: [],
     });
   }
-  for (const image of manifest.images ?? []) {
+  const images = manifest.images ?? [];
+  const choices = new Map();
+  for (const image of images) {
     const anchor = byParagraph.get(image.paragraphIndex);
     if (anchor) image.anchorNodeId = anchor.nodeId;
     image.anchorParagraphIndex = image.paragraphIndex;
     image.anchorPage = image.page;
-    let nearest;
-    let distance = Infinity;
-    for (const caption of captions) {
-      const paragraphDistance = Math.abs(Number(caption.paragraphIndex ?? 0) - Number(image.paragraphIndex ?? 0));
-      if (paragraphDistance > 8) continue;
-      const score = captionDistance(image, caption);
-      if (score < distance) {
-        distance = score;
-        nearest = caption;
-      }
-    }
-    if (nearest) {
-      image.captionNodeId = nearest.nodeId;
-      image.captionText = nearest.text;
-      image.captionPage = nearest.page;
-      image.captionDistance = distance;
-      image.captionMatch = nearest.page === image.page ? 'local-page' : 'adjacent-page';
-      nearest.imageCandidates.push(image.index);
-    }
+    const adjacent = captions.filter((c) => c.kind === 'figure' &&
+      Math.abs(c.paragraphIndex - image.paragraphIndex) === 1);
+    choices.set(image, adjacent);
+    image.captionMatch = adjacent.length ? 'ambiguous' : 'unmapped';
   }
-  for (const caption of captions) {
-    caption.imageCandidates = [...caption.imageCandidates];
+  // Resolve forced pairs first. A single caption cannot serve two pictures.
+  while (choices.size) {
+    const singletons = [...choices].filter(([, options]) => options.length === 1);
+    const forced = singletons.filter(([, [c]]) => singletons.filter(([, [other]]) => c === other).length === 1);
+    if (!forced.length) break;
+    for (const [image, [caption]] of forced) {
+      choices.delete(image);
+      image.captionNodeId = caption.nodeId;
+      image.captionText = caption.text;
+      image.captionPage = caption.page;
+      image.captionDistance = caption.paragraphIndex - image.paragraphIndex;
+      image.captionMatch = 'unique';
+      image.samePage = Number.isInteger(image.page) && Number.isInteger(caption.page) ? image.page === caption.page : undefined;
+      if (image.samePage && image.kind === 'inline' && Number.isFinite(image.topPt) &&
+          Number.isFinite(caption.topPt) && Number.isFinite(image.heightPt) && image.heightPt > 0)
+        image.captionBelow = caption.topPt >= image.topPt + image.heightPt - 1;
+      caption.imageCandidates.push(image.index);
+      for (const [other, options] of choices) choices.set(other, options.filter((candidate) => candidate !== caption));
+    }
   }
   return captions;
 }
@@ -189,6 +183,8 @@ export async function renderDocument(file, blocks = [], options = {}) {
   } catch (error) {
     if (error.code === 'ENOENT') fail('RENDERER_UNAVAILABLE', 'PowerShell or the Word pagination script is unavailable.');
     const detail = error.stderr || error.stdout || error.message;
+    if (/stage 'open-word'/i.test(String(detail)))
+      fail('RENDERER_UNAVAILABLE', 'Microsoft Word COM could not be started.');
     fail('RENDER_FAILED', String(detail).slice(0, 2000));
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 3 });

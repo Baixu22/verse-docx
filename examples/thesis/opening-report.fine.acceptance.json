@@ -7,7 +7,7 @@
         "items": [
           {
             "text": "安徽科技学院本科生毕业论文（设计）开题报告书",
-            "where": { "direct.alignment": "center" },
+            "properties": { "direct.alignment": "center" },
             "min": 1,
             "max": 1
           }
@@ -43,15 +43,14 @@
       }
     },
     {
-      "id": "figure-caption-anchors",
+      "id": "image-descriptions",
       "kind": "mediaAccessibility",
       "args": {
-        "minImages": 2,
-        "requireAlt": false,
-        "requireCaption": true,
-        "requireSamePage": true,
-        "requireCaptionBelow": true,
-        "kinds": ["inline", "floating"]
+        "exact": false,
+        "requireAlt": true,
+        "requireCaption": false,
+        "requireSamePage": false,
+        "requireCaptionBelow": false
       }
     },
     {

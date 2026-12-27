@@ -1,27 +1,20 @@
+import { checkTypography, checkRunning, checkEquations } from './typesetting.mjs';
+import { checkAbstract } from './profile.mjs';
+import { createHash } from 'node:crypto';
+import { readPackage, storyText, child as xmlChild, children as xmlChildren, descendants as xmlDescendants, attr as xmlAttr } from './package-evidence.mjs';
+import { checkCaptions, checkCitations, checkNumbering } from './numbering.mjs';
+import { checkImages } from './image-checks.mjs';
+import { parseCaptionText } from './renderer.mjs';
+import { checkReferences, checkToc, referenceRows, renderedToc } from './target-checks.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { selectionRuns } from './selection.mjs';
+import { collect, collectBlocks, pages, paragraphNodes } from './inventory.mjs';
+import { editImpact, listRows } from './impact.mjs';
 import { fail, page } from './contracts.mjs';
-import { renderDocument } from './renderer.mjs';
+import {
+  acceptanceResult, checkDates, checkOutline, checkParagraphFormat, checkSections, checkText, matchesProperties,
+} from './acceptance-evidence.mjs';
 
-async function* pages(fetchPage) {
-  let offset = 0;
-  let total;
-  do {
-    const result = await fetchPage({ offset, limit: 100 });
-    total ??= result.total;
-    if (
-      !Number.isInteger(total) ||
-      result.total !== total ||
-      result.page?.offset !== offset ||
-      result.page.returned !== result.items.length ||
-      offset + result.items.length > total ||
-      (!result.items.length && offset < total)
-    )
-      fail('INCOMPLETE_PAGE', 'Re-read the document at a stable revision.');
-    yield result;
-    offset += result.items.length;
-  } while (offset < total);
-}
 
 function search(doc, { text, regex, blockId, in: story }, window) {
   return doc.query.match({
@@ -57,6 +50,22 @@ export async function resolveAnchor(doc, anchor) {
   }
   if (!found?.target) fail('TARGET_MISSING', 'Run verse.find again with the current text and story.');
   return found;
+}
+
+// Match the whole block using the same story and UTF-16 coordinate system as resolveAnchor.
+// Search snippets are clipped and may omit the very edit that moved a repeated word.
+export async function anchorContext(doc, { blockId, in: story }) {
+  const query = { blockId, in: story, text: '[\\s\\S]+', regex: true };
+  let text;
+  for await (const batch of pages((w) => search(doc, query, w))) {
+    const blocks = batch.items[0]?.blocks;
+    const block = blocks?.[0];
+    if (batch.total !== 1 || blocks?.length !== 1 || block?.blockId !== blockId ||
+        block.range?.start !== 0 || block.range.end !== block.text?.length)
+      fail('ANCHOR_CONTEXT_UNAVAILABLE', 'Cannot verify a unique complete block for this selection.');
+    text = block.text;
+  }
+  return text;
 }
 
 async function find(doc, input) {
@@ -290,29 +299,12 @@ function escapeRegex(value) {
   return String(value ?? '').replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
-function romanPageNumber(value) {
-  const text = String(value ?? '').trim().toUpperCase();
-  if (!/^[IVXLCDM]+$/u.test(text)) return;
-  const values = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
-  let total = 0;
-  for (let index = 0; index < text.length; index++) {
-    const current = values[text[index]];
-    const next = values[text[index + 1]] ?? 0;
-    total += current < next ? -current : current;
-  }
-  return total;
-}
-
-function pageNumberValue(value) {
-  const text = String(value ?? '').trim();
-  const arabic = /\d+/u.exec(text)?.[0];
-  if (arabic) return Number(arabic);
-  return romanPageNumber(text);
-}
-
 async function extractedBlocks(doc) {
   const result = await doc.extract();
-  return Array.isArray(result?.blocks) ? result.blocks : [];
+  if (!Array.isArray(result?.blocks) || result.truncated || result.hasMore || result.next != null ||
+      result.blocks.some((block) => block.textTruncated || typeof block.text !== 'string'))
+    fail('INCOMPLETE_EXTRACT', 'Expected the complete SDK block projection.');
+  return result.blocks;
 }
 
 async function content(doc, input) {
@@ -351,7 +343,7 @@ async function content(doc, input) {
 }
 
 async function tables(doc, input) {
-  const blocks = await extractedBlocks(doc);
+  const blocks = input.blocks ?? await extractedBlocks(doc);
   const grouped = new Map();
   for (const block of blocks) {
     const context = block.tableContext;
@@ -421,18 +413,8 @@ async function tables(doc, input) {
   };
 }
 
-function readPath(value, path) {
-  return String(path)
-    .split('.')
-    .filter(Boolean)
-    .reduce((current, key) => (current == null ? undefined : current[key]), value);
-}
 
-function matchesProperties(value, where = {}) {
-  return Object.entries(where).every(([path, expected]) => isDeepStrictEqual(readPath(value, path), expected));
-}
-
-function paragraphRecord(block, node, model, maxText, includeProperties) {
+function paragraphRecord(block, node, model, includeProperties) {
   const payload = node?.paragraph ?? node?.heading ?? {};
   const text = String(block.text ?? '');
   const styleId = node?.styleRef ?? payload.styleRef ?? block.paragraphStyle?.styleId ?? null;
@@ -440,8 +422,7 @@ function paragraphRecord(block, node, model, maxText, includeProperties) {
     sourceIndex: block.sourceIndex,
     nodeId: block.nodeId,
     type: block.type,
-    text: text.slice(0, maxText),
-    ...(text.length > maxText && { textTruncated: true, textLength: text.length }),
+    text,
     ...(block.headingLevel !== undefined && { headingLevel: block.headingLevel }),
     ...(node?.level !== undefined && { level: node.level }),
     ...(node?.kind && { kind: node.kind }),
@@ -461,7 +442,7 @@ function paragraphRecord(block, node, model, maxText, includeProperties) {
 
 async function paragraphInventory(doc, input) {
   const [blocks, model] = await Promise.all([
-    extractedBlocks(doc),
+    input.blocks ?? extractedBlocks(doc),
     doc.get({ options: { includeResolved: true, includeProvenance: false } }),
   ]);
   const nodes = paragraphNodes(model);
@@ -469,10 +450,10 @@ async function paragraphInventory(doc, input) {
   if (input.text) matcher = input.regex ? acceptanceRegex(input.text, 'u') : (value) => value.includes(input.text);
   const filtered = blocks
     .filter((block) => block.type === 'paragraph' || block.type === 'heading')
-    .map((block, sourceIndex) => ({ ...block, sourceIndex }))
-    .filter((block) => {
-      const node = nodes.get(block.nodeId);
-      const row = paragraphRecord(block, node, model, input.maxText, input.includeProperties);
+    .map((block, sourceIndex) => paragraphRecord(
+      { ...block, sourceIndex }, nodes.get(block.nodeId), model, input.includeProperties,
+    ))
+    .filter((row) => {
       if (input.type && row.type !== input.type) return false;
       if (input.styleId && row.styleId !== input.styleId) return false;
       if (input.tableOrdinal !== undefined && row.tableContext?.tableOrdinal !== input.tableOrdinal) return false;
@@ -480,23 +461,25 @@ async function paragraphInventory(doc, input) {
       if (!matcher) return true;
       return typeof matcher === 'function' ? matcher(String(row.text)) : matcher.test(String(row.text));
     });
-  const items = filtered.map((block) => paragraphRecord(block, nodes.get(block.nodeId), model, input.maxText, input.includeProperties));
-  return {
-    total: items.length,
-    items: items.slice(input.offset, input.offset + input.limit),
-    next: input.offset + input.limit < items.length ? input.offset + input.limit : undefined,
-    source: 'sdk.extract + sdk.get.paragraph',
-  };
+  const result = page(filtered, input);
+  const items = result.items.map((row) => row.text.length > input.maxText
+    ? { ...row, text: row.text.slice(0, input.maxText), textTruncated: true, textLength: row.text.length }
+    : row);
+  return { ...result, items, source: 'sdk.extract + sdk.get.paragraph' };
 }
 
-async function allParagraphs(doc, input = {}) {
-  const first = await paragraphInventory(doc, { ...input, offset: 0, limit: 100, maxText: input.maxText ?? 4000 });
-  const items = [...first.items];
-  while (items.length < first.total) {
-    const next = await paragraphInventory(doc, { ...input, offset: items.length, limit: 100, maxText: input.maxText ?? 4000 });
-    items.push(...next.items);
-  }
-  return { ...first, items, next: undefined };
+// These windows slice fully materialized local arrays only. Never forward Infinity to an SDK operation.
+const fullWindow = { offset: 0, limit: Infinity };
+
+async function completeItems(request) {
+  const result = await request;
+  if (result.total !== result.items.length || result.next != null || result.diagnostics?.length)
+    fail('INCOMPLETE_PAGE', 'Expected a complete inventory before applying the condition.');
+  return result.items;
+}
+
+function allParagraphs(doc, input) {
+  return paragraphInventory(doc, { ...input, ...fullWindow, maxText: Infinity });
 }
 
 function fieldTypeFromInstruction(instruction, classification) {
@@ -504,23 +487,30 @@ function fieldTypeFromInstruction(instruction, classification) {
 }
 
 async function fieldInventory(doc, input) {
-  const bookmarks = await optionalList((w) => doc.bookmarks.list(w), [], 'bookmarks.list');
+  const { items: bookmarks } = await collect((w) => doc.bookmarks.list(w));
   const bookmarkNames = new Set(bookmarks.map((item) => item.name));
-  const raw = await doc.fields.list({ offset: 0, limit: 100 });
   const rows = [];
-  const stories = Array.isArray(raw?.stories) ? raw.stories : [];
-  for (const story of stories) {
-    for (const field of story.fields ?? []) {
+  const seen = new Set();
+  // SDK 2.26 commonly attaches the entire story mirror to the first page of items.
+  // Other hosts may page both. Do not append repeated mirrors or rely on the first page alone.
+  for await (const batch of pages((w) => doc.fields.list(w))) {
+    for (const story of batch.stories ?? []) for (const field of story.fields ?? []) {
+      const id = field.fieldNodeId ?? field.id;
+      if (id == null || story.storyId == null) fail('INCOMPLETE_FIELDS', 'Missing field identity.');
+      const key = JSON.stringify([story.storyId, id]);
+      if (seen.has(key)) fail('INCOMPLETE_FIELDS', 'Repeated field identity within the story inventory.');
+      seen.add(key);
       const instruction = field.instructionText ?? field.instruction ?? field.code ?? '';
       const target = fieldTarget(instruction);
       const fieldType = fieldTypeFromInstruction(instruction, field.classification);
       const cached = String(field.resultText ?? field.resolvedText ?? field.result ?? '').trim();
       rows.push({
-        id: field.fieldNodeId ?? field.id,
+        id,
         fieldNodeId: field.fieldNodeId,
         story: story.storyId,
         partUri: story.partUri,
         paragraphId: field.paraId,
+        nestingDepth: field.nestingDepth,
         kind: field.kind,
         classification: field.classification,
         fieldType,
@@ -532,6 +522,9 @@ async function fieldInventory(doc, input) {
         resolved: Boolean(cached) && (!target || bookmarkNames.has(target)),
       });
     }
+    if (rows.length === batch.total) break;
+    if (rows.length > batch.total || batch.page.offset + batch.page.returned === batch.total)
+      fail('INCOMPLETE_FIELDS', 'Story field inventory does not match the SDK total.');
   }
   const filtered = rows.filter((row) =>
     (!input.fieldType || row.fieldType === input.fieldType.toUpperCase()) &&
@@ -539,35 +532,34 @@ async function fieldInventory(doc, input) {
     (!input.target || row.target === input.target) &&
     (!input.requireTarget || Boolean(row.target)),
   );
-  return {
-    total: filtered.length,
-    items: filtered.slice(input.offset, input.offset + input.limit),
-    next: input.offset + input.limit < filtered.length ? input.offset + input.limit : undefined,
-    source: 'sdk.fields.list + sdk.bookmarks.list',
+  // Text-box projections can repeat fields of the main story. Keep the original rows; a
+  // matching physical candidate across stories is not proof of either one or two fields.
+  const candidates = new Set(filtered.map((field) => JSON.stringify([
+    field.partUri, field.id, field.paragraphId, field.nestingDepth, field.instruction,
+  ])));
+  const coverage = {
+    projected: filtered.length, distinctCandidates: candidates.size, ambiguous: filtered.length - candidates.size,
   };
+  return { ...page(filtered, input), coverage, source: 'sdk.fields.list + sdk.bookmarks.list' };
 }
 
 async function media(doc, input, context = {}) {
-  const native = await optionalList((w) => doc.images.list(w), [], 'images.list');
-  let exact;
-  let sourceBlocks;
-  if (input.exact) {
-    if (!context.sourceFile) fail('RENDER_SOURCE_MISSING', 'Exact media evidence requires a file-backed document.');
-    exact = await renderDocument(context.sourceFile, await extractedBlocks(doc), { timeoutMs: input.timeoutMs });
-  } else {
-    sourceBlocks = await extractedBlocks(doc);
-  }
-  const fallbackCaptions = sourceBlocks?.filter((block) => /^(?:图)\s*\d+/u.test(String(block.text ?? '').trim())) ?? [];
+  const first = await doc.images.list({ offset: 0, limit: 100 });
+  const native = !first.page && Array.isArray(first.items) && first.items.length === first.total && !first.hasMore && first.next == null
+    ? first.items : (await collect((w) => w.offset ? doc.images.list(w) : first)).items;
+  const blocks = input.blocks ?? await extractedBlocks(doc);
+  const exact = input.exact ? input.render ?? await context.render(blocks, { timeoutMs: input.timeoutMs }) : undefined;
+  const inline = native.every((img) => img.address?.placement === 'inline') &&
+    exact?.images?.length === native.length && exact.images.every((img) => img.kind === 'inline');
   const items = native.map((image, index) => {
     const properties = image.properties ?? {};
-    const exactImage = exact?.images?.[index];
-    const alt = String(properties.alt ?? properties.description ?? '').trim();
+    const exactImage = inline ? exact.images[index] : undefined;
+    const alt = String(properties.description ?? '').trim() || String(properties.alt ?? '').trim();
     const placeholderAlt = /^(?:picture|image|图片|图像)\s*\d*$/iu.test(alt);
-    const imageBlockIndex = sourceBlocks?.findIndex((block) => block.nodeId === image.anchorRef?.blockId) ?? -1;
-    const localCaption = imageBlockIndex >= 0
-      ? sourceBlocks.slice(imageBlockIndex + 1, imageBlockIndex + 8).find((block) => /^(?:图|表)\s*\d+/u.test(String(block.text ?? '').trim()))
-      : undefined;
-    const captionText = exactImage?.captionText ?? localCaption?.text ?? fallbackCaptions[index]?.text;
+    const blockId = image.anchorRef?.blockId;
+    const at = blockId ? blocks.findIndex((b) => b.nodeId === blockId || b.nodeId?.startsWith('img:' + blockId + ':')) : -1;
+    const next = at >= 0 ? blocks[at + 1] : undefined;
+    const captionText = exact ? exactImage?.captionText : parseCaptionText(next?.text)?.kind === 'figure' ? next.text : undefined;
     const row = {
       imageId: image.sdImageId,
       nodeId: image.address?.nodeId,
@@ -579,7 +571,7 @@ async function media(doc, input, context = {}) {
       decorative: properties.decorative === true,
       hasAlt: Boolean(alt) && !placeholderAlt,
       placeholderAlt,
-      hasCaption: properties.hasCaption === true || Boolean(captionText),
+      hasCaption: Boolean(captionText) || (!exact && properties.hasCaption === true),
       captionText,
       wrap: properties.wrap,
       size: properties.size,
@@ -596,7 +588,9 @@ async function media(doc, input, context = {}) {
           captionNodeId: exactImage.captionNodeId,
           captionPage: exactImage.captionPage,
           captionDistance: exactImage.captionDistance,
-          samePage: exactImage.captionPage === exactImage.page,
+          samePage: exactImage.samePage,
+          captionBelow: exactImage.captionBelow,
+          captionMatch: exactImage.captionMatch,
           leftPt: exactImage.leftPt,
           topPt: exactImage.topPt,
           widthPt: exactImage.widthPt,
@@ -638,8 +632,7 @@ async function captions(doc, input, context = {}) {
   const blocks = await extractedBlocks(doc);
   let exact;
   if (input.exact) {
-    if (!context.sourceFile) fail('RENDER_SOURCE_MISSING', 'Exact caption evidence requires a file-backed document.');
-    exact = await renderDocument(context.sourceFile, blocks, { timeoutMs: input.timeoutMs });
+    exact = await context.render(blocks, { timeoutMs: input.timeoutMs });
   }
   const exactByNode = new Map((exact?.captions ?? []).map((item) => [item.nodeId, item]));
   const rows = native.map((item, index) => {
@@ -676,43 +669,23 @@ async function captions(doc, input, context = {}) {
 }
 
 async function nativeToc(doc) {
-  const items = [];
-  for await (const batch of pages((w) => doc.toc.list(w))) {
-    let entries = [];
-    try {
-      for await (const entryBatch of pages((w) => doc.toc.listEntries(w))) entries.push(...entryBatch.items);
-    } catch {
-      entries = [];
-    }
-    const tocItems = batch.items ?? [];
-    items.push(...tocItems.map((item) => ({
-      ...item,
-      entries: entries.filter((entry) => entry.tableIdentifier === item.id || tocItems.length === 1),
-    })));
-  }
-  return items;
+  const { items } = await collect((w) => doc.toc.list(w));
+  if (!items.length) return [];
+  const { items: entries } = await collect((w) => doc.toc.listEntries(w));
+  return items.map((item) => ({ ...item, entries: entries.filter((entry) =>
+    entry.tableIdentifier === item.id || (!entry.tableIdentifier && items.length === 1)) }));
 }
 
 async function toc(doc, input, context = {}) {
   const native = await nativeToc(doc);
   let exact;
   if (input.exact) {
-    if (!context.sourceFile) fail('RENDER_SOURCE_MISSING', 'Exact TOC evidence requires a file-backed document.');
-    exact = await renderDocument(context.sourceFile, await extractedBlocks(doc), { includeRawParagraphs: true, timeoutMs: input.timeoutMs });
+    exact = await context.render(await extractedBlocks(doc), { includeRawParagraphs: true, includeRawRelations: true, timeoutMs: input.timeoutMs });
   }
-  const exactItems = exact?.toc ?? [];
+  const exactItems = exact ? renderedToc(exact) : [];
   const rows = native.map((item, index) => {
-    const precise = exactItems[index];
-    const entries = input.includeEntries === false ? undefined : (item.entries ?? []).map((entry, entryIndex) => ({
-      id: entry.id,
-      text: entry.text,
-      level: entry.level,
-      tableIdentifier: entry.tableIdentifier ?? item.id,
-      omitPageNumber: entry.omitPageNumber,
-      displayPage: precise?.entries?.[entryIndex]?.pageNumber,
-      targetPage: precise?.entries?.[entryIndex]?.targetPage,
-      targetNodeId: precise?.entries?.[entryIndex]?.targetNodeId,
-    }));
+    const precise = exactItems.length === native.length ? exactItems[index] : undefined;
+    const entries = input.includeEntries === false ? undefined : item.entries;
     return {
       tocId: item.id,
       nodeId: item.address?.nodeId,
@@ -721,7 +694,7 @@ async function toc(doc, input, context = {}) {
       sourceConfig: item.sourceConfig,
       displayConfig: item.displayConfig,
       entries,
-      exact: precise && { entries: precise.entries, page: precise.page },
+      exact: precise && { entries: input.includeEntries === false ? undefined : precise.entries, page: precise.page },
     };
   });
   return {
@@ -734,45 +707,21 @@ async function toc(doc, input, context = {}) {
 }
 
 async function crossReferences(doc, input, context = {}) {
-  const fields = await fieldInventory(doc, { offset: 0, limit: 1000 });
-  const wanted = new Set((input.types ?? []).map((type) => String(type).toUpperCase()));
-  let exact;
-  if (input.exact) {
-    if (!context.sourceFile) fail('RENDER_SOURCE_MISSING', 'Exact cross-reference evidence requires a file-backed document.');
-    exact = await renderDocument(context.sourceFile, await extractedBlocks(doc), { includeRawRelations: true, timeoutMs: input.timeoutMs });
-  }
-  const exactFields = exact?.fields ?? [];
-  const rows = fields.items.filter((field) => wanted.has(field.fieldType)).map((field, index) => {
-    const precise = exactFields.find((candidate) => candidate.target === field.target && String(candidate.fieldType).toUpperCase() === field.fieldType) ?? exactFields[index];
-    const actualPage = precise?.result === undefined ? undefined : pageNumberValue(precise.result);
-    const targetPage = precise?.targetPage ?? pageNumberValue(precise?.target?.page);
-    return {
-      ...field,
-      page: precise?.page,
-      targetPage,
-      pageMatch: targetPage === undefined || actualPage === undefined ? undefined : targetPage === actualPage,
-      exact: precise && { index: precise.index, page: precise.page, targetPage, result: precise.result },
-    };
-  });
+  const inventory = await fieldInventory(doc, fullWindow);
+  const fields = inventory.items;
+  const exact = input.exact ? await context.render(await extractedBlocks(doc), {
+    includeRawRelations: true, timeoutMs: input.timeoutMs,
+  }) : undefined;
+  const rows = referenceRows(fields, input.types, exact);
   return {
     total: rows.length,
     items: rows.slice(input.offset, input.offset + input.limit),
     next: input.offset + input.limit < rows.length ? input.offset + input.limit : undefined,
+    fieldCoverage: inventory.coverage,
     source: input.exact ? 'sdk.fields.list + sdk.bookmarks.list + Microsoft Word COM' : 'sdk.fields.list + sdk.bookmarks.list',
   };
 }
 
-function acceptanceResult(rule, status, message, evidence) {
-  return {
-    id: rule.id,
-    kind: rule.kind,
-    severity: rule.severity,
-    status,
-    ok: status === 'passed',
-    message,
-    ...(evidence !== undefined && { evidence }),
-  };
-}
 
 function acceptanceRegex(pattern, flags = 'gu') {
   try {
@@ -782,20 +731,6 @@ function acceptanceRegex(pattern, flags = 'gu') {
   }
 }
 
-function textMatches(blocks, text, regex = false) {
-  if (regex) {
-    const matcher = acceptanceRegex(text, 'u');
-    return blocks.filter((block) => matcher.test(String(block.text ?? '')));
-  }
-  return blocks.filter((block) => String(block.text ?? '').includes(text));
-}
-
-function parseDate(value) {
-  const match = /(?:^|\D)(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/u.exec(String(value ?? ''));
-  if (!match) return;
-  const date = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return { value: `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`, time: date };
-}
 
 function cellRows(table) {
   const rows = new Map();
@@ -811,9 +746,8 @@ function cellRows(table) {
 }
 
 async function render(doc, input, context = {}) {
-  if (!context.sourceFile) fail('RENDER_SOURCE_MISSING', 'Exact pagination requires a file-backed document.');
   const blocks = await extractedBlocks(doc);
-  const manifest = await renderDocument(context.sourceFile, blocks, input);
+  const manifest = await context.render(blocks, input);
   const pages = manifest.pages ?? [];
   return {
     ...manifest,
@@ -823,88 +757,71 @@ async function render(doc, input, context = {}) {
   };
 }
 
+// Cache promises (including failures) for this revision only. An unavailable inventory must
+// not be retried as a different observation or stop rules that use independent evidence.
+function once(load) {
+  let pending;
+  return () => pending ??= load();
+}
+
 async function acceptance(doc, input, context = {}) {
-  const blocks = await extractedBlocks(doc);
-  const info = await doc.info();
   const results = [];
-  let tablesResult;
-  let rendered;
-  let referencesResult;
-  let paragraphsResult;
-  let fieldsResult;
-  let listsResult;
-  let sectionsResult;
-  const mediaResults = new Map();
-  const getTables = async () => (tablesResult ??= (await tables(doc, { offset: 0, limit: 100, includeCells: true, maxCellText: 4000 })).items);
-  const getParagraphs = async () => (paragraphsResult ??= (await allParagraphs(doc, { includeProperties: true, maxText: 4000 })).items);
-  const getFields = async () => (fieldsResult ??= (await fieldInventory(doc, { offset: 0, limit: 1000 })).items);
-  const getLists = async () => (listsResult ??= (await lists(doc, { offset: 0, limit: 1000, includeState: false })).items);
-  const getSections = async () => (sectionsResult ??= (await sections(doc, { offset: 0, limit: 100 })).items);
-  const getMedia = async (exact = false) => {
-    const key = exact ? 'exact' : 'sdk';
-    if (!mediaResults.has(key)) mediaResults.set(key, (await media(doc, { offset: 0, limit: 100, exact, includeData: true }, context)).items);
-    return mediaResults.get(key);
-  };
+  const getPackage = once(() => readPackage(context));
+  const getBlocks = once(() => extractedBlocks(doc));
+  const getInfo = once(() => doc.info());
+  const getTables = once(async () => completeItems(tables(doc, {
+    ...fullWindow, includeCells: true, maxCellText: Infinity, blocks: await getBlocks(),
+  })));
+  const getParagraphs = once(async () => completeItems(allParagraphs(doc, {
+    includeProperties: true, blocks: await getBlocks(),
+  })));
+  const getFields = once(async () => {
+    const inventory = await fieldInventory(doc, fullWindow);
+    if (inventory.coverage.ambiguous) fail('AMBIGUOUS_FIELDS',
+      'The same field candidate was projected in multiple stories.', { coverage: inventory.coverage });
+    return completeItems(inventory);
+  });
+  const getLists = once(() => completeItems(lists(doc, fullWindow)));
+  const getSections = once(() => completeItems(sections(doc, fullWindow)));
   const renderRequirements = {
-    rawRelations: input.rules.some((rule) => rule.kind === 'crossReferences'),
+    rawRelations: input.rules.some((rule) => ['crossReferences', 'toc'].includes(rule.kind)),
     rawParagraphs: input.rules.some((rule) => rule.kind === 'toc' && rule.args?.verifyPageTargets === true),
   };
-  const getRender = async () => {
-    if (rendered) return rendered;
-    if (!context.sourceFile) fail('RENDER_SOURCE_MISSING', 'Exact pagination rules require a file-backed document.');
-    rendered = await renderDocument(context.sourceFile, blocks, {
+  const getRender = once(async () => {
+    return context.render(await getBlocks(), {
       includeRawRelations: renderRequirements.rawRelations,
       includeRawParagraphs: renderRequirements.rawParagraphs,
       timeoutMs: 180000,
     });
-    return rendered;
-  };
-  const getReferences = async () => (referencesResult ??= await references(doc, { offset: 0, limit: 100 }));
+  });
+  const sdkMedia = once(async () => completeItems(media(doc, {
+    ...fullWindow, includeData: true, blocks: await getBlocks(),
+  }, context)));
+  const exactMedia = once(async () => completeItems(media(doc, {
+    ...fullWindow, includeData: true, exact: true, render: await getRender(),
+  }, context)));
   for (const rule of input.rules) {
     try {
       const args = rule.args ?? {};
-      if (rule.kind === 'requiredText') {
-        const patterns = args.patterns ?? args.items ?? [];
-        if (!Array.isArray(patterns) || !patterns.length) {
-          results.push(acceptanceResult(rule, 'unknown', 'No text patterns were supplied.'));
-          continue;
-        }
-        const checks = patterns.map((entry) => {
-          const item = typeof entry === 'string' ? { text: entry } : entry;
-          const matches = textMatches(blocks, item.text, Boolean(item.regex));
-          const count = matches.length;
-          const min = item.min ?? 1;
-          const max = item.max;
-          return { text: item.text, count, min, ...(max !== undefined && { max }), ok: count >= min && (max === undefined || count <= max), nodes: matches.slice(0, 5).map((b) => b.nodeId) };
-        });
-        const failed = checks.filter((check) => !check.ok);
-        results.push(acceptanceResult(rule, failed.length ? 'failed' : 'passed', failed.length ? 'Required text conditions failed.' : 'All required text conditions passed.', { checks }));
+      if (rule.kind === 'typography' || rule.kind === 'runningStories') {
+        results.push((rule.kind === 'typography' ? checkTypography : checkRunning)(rule, await getPackage()));
+      } else if (rule.kind === 'equations') {
+        results.push(checkEquations(rule, await getPackage()));
+      } else if (rule.kind === 'abstract') {
+        results.push(checkAbstract(rule, await getBlocks()));
+      } else if (rule.kind === 'requiredText') {
+        const pkg = args.scope === 'document' && await getPackage();
+        const projection = pkg && storyText(pkg, args.regions);
+        results.push(checkText(rule, projection?.blocks ?? await getBlocks(), projection?.coverage));
       } else if (rule.kind === 'outline') {
-        const required = args.items ?? args.required ?? [];
-        const outline = info.outline ?? [];
-        if (!Array.isArray(required) || !required.length) {
-          results.push(acceptanceResult(rule, 'unknown', 'No outline items were supplied.'));
-          continue;
-        }
-        const checks = required.map((entry) => {
-          const item = typeof entry === 'string' ? { text: entry } : entry;
-          const matches = outline.map((heading, index) => ({ heading, index })).filter(({ heading }) => heading.text === item.text && (item.level === undefined || heading.level === item.level));
-          return { text: item.text, level: item.level, found: matches.length > 0, positions: matches.map((m) => m.index) };
-        });
-        const order = checks.flatMap((check) => check.positions.slice(0, 1));
-        const orderOk = !args.exactOrder || order.every((value, index) => index === 0 || value > order[index - 1]);
-        const passed = checks.every((check) => check.found) && orderOk;
-        results.push(acceptanceResult(rule, passed ? 'passed' : 'failed', passed ? 'Outline conditions passed.' : 'Outline conditions failed.', { checks, exactOrder: Boolean(args.exactOrder), orderOk }));
+        results.push(checkOutline(rule, (await getInfo()).outline));
       } else if (rule.kind === 'tableLabels') {
         const labels = args.labels ?? args.items ?? [];
         const allTables = await getTables();
-        if (!Array.isArray(labels) || !labels.length || !allTables.length) {
-          results.push(acceptanceResult(rule, 'unknown', 'No table labels or table evidence were supplied.'));
-          continue;
-        }
         const checks = labels.map((entry) => {
           const item = typeof entry === 'string' ? { label: entry } : entry;
-          const tablesToScan = allTables.filter((table) => item.tableOrdinal === undefined || table.tableOrdinal === item.tableOrdinal);
+          const ordinal = item.tableOrdinal ?? args.tableOrdinal;
+          const tablesToScan = allTables.filter((table) => ordinal === undefined || table.tableOrdinal === ordinal);
           const matches = [];
           for (const table of tablesToScan) for (const row of cellRows(table)) {
             for (let index = 0; index < row.cells.length; index++) {
@@ -921,73 +838,10 @@ async function acceptance(doc, input, context = {}) {
         const passed = checks.every((check) => check.ok);
         results.push(acceptanceResult(rule, passed ? 'passed' : 'failed', passed ? 'Table label and adjacent value conditions passed.' : 'Table label or value conditions failed.', { checks }));
       } else if (rule.kind === 'numbering') {
-        const pattern = args.pattern ?? '\\[(\\d+)\\]';
-        const matcher = acceptanceRegex(pattern);
-        const values = [];
-        for (const block of blocks) {
-          matcher.lastIndex = 0;
-          let match;
-          while ((match = matcher.exec(String(block.text ?? '')))) {
-            const value = Number(match[1] ?? match[0]);
-            if (Number.isFinite(value)) values.push({ value, nodeId: block.nodeId });
-            if (!matcher.global) break;
-          }
-        }
-        const unique = [...new Set(values.map((item) => item.value))].sort((a, b) => a - b);
-        const start = args.start ?? 1;
-        const end = args.end ?? unique.at(-1);
-        const expected = end === undefined ? [] : Array.from({ length: Math.max(0, end - start + 1) }, (_, index) => start + index);
-        const missing = expected.filter((value) => !unique.includes(value));
-        const extra = unique.filter((value) => value < start || (end !== undefined && value > end));
-        const passed = values.length > 0 && (!args.contiguous || (!missing.length && !extra.length));
-        results.push(acceptanceResult(rule, passed ? 'passed' : values.length ? 'failed' : 'unknown', passed ? 'Numbering is contiguous.' : values.length ? 'Numbering has gaps or out-of-range values.' : 'No numbered references were found.', { values: unique, missing, extra, occurrences: values.length }));
+        results.push(checkNumbering(rule, await getBlocks()));
       } else if (rule.kind === 'captions') {
-        const items = args.items ?? [];
-        if (!Array.isArray(items) || !items.length) {
-          results.push(acceptanceResult(rule, 'unknown', 'No caption prefixes were supplied.'));
-          continue;
-        }
-        const exact = context.sourceFile && args.exact !== false ? await getRender() : undefined;
-        const exactCaptions = exact?.captions ?? [];
-        const checks = items.map((item) => {
-          const prefix = item.prefix;
-          const matcher = acceptanceRegex(`${escapeRegex(prefix)}\\s*(\\d+)`, 'gu');
-          const values = [];
-          for (const block of blocks) {
-            matcher.lastIndex = 0;
-            let match;
-            while ((match = matcher.exec(String(block.text ?? '')))) values.push({ value: Number(match[1]), nodeId: block.nodeId });
-          }
-          const unique = [...new Set(values.map((value) => value.value))].sort((a, b) => a - b);
-          const start = item.start ?? 1;
-          const expectedEnd = item.end ?? unique.at(-1);
-          const missing = expectedEnd === undefined ? [] : Array.from({ length: Math.max(0, expectedEnd - start + 1) }, (_, index) => start + index).filter((value) => !unique.includes(value));
-          const exactMatches = exactCaptions.filter((caption) => String(caption.prefix ?? '').toLocaleLowerCase() === String(prefix).toLocaleLowerCase());
-          const exactValues = [...new Set(exactMatches.map((caption) => caption.number).filter(Number.isFinite))].sort((a, b) => a - b);
-          const exactMissing = expectedEnd === undefined ? [] : Array.from({ length: Math.max(0, expectedEnd - start + 1) }, (_, index) => start + index).filter((value) => !exactValues.includes(value));
-          const exactImagesOk = !item.requireImages || exactMatches.every((caption) => (caption.imageCandidates ?? []).length > 0);
-          const exactCountOk = !exact || (exactMatches.length === unique.length && exactValues.join(',') === unique.join(','));
-          const exactSequenceOk = !exact || (!item.contiguous || !exactMissing.length);
-          const imagesOk = !item.requireImages || (info.counts?.images ?? 0) >= unique.length;
-          const exactOk = !exact || (exactCountOk && exactSequenceOk && exactImagesOk);
-          return {
-            id: item.id ?? prefix,
-            prefix,
-            values: unique,
-            missing,
-            images: info.counts?.images ?? 0,
-            imagesOk,
-            exactValues,
-            exactMissing,
-            exactCountOk,
-            exactImagesOk,
-            exactOk,
-            captions: exactMatches.slice(0, 100),
-            ok: values.length > 0 && (!item.contiguous || !missing.length) && imagesOk && exactOk,
-          };
-        });
-        const passed = checks.every((check) => check.ok);
-        results.push(acceptanceResult(rule, passed ? 'passed' : checks.some((check) => check.values.length) ? 'failed' : 'unknown', passed ? 'Caption numbering passed.' : 'Caption numbering or media coverage failed.', { checks }));
+        const exact = args.exact || (context.sourceFile && args.exact !== false);
+        results.push(checkCaptions(rule, await getParagraphs(), exact ? await getRender() : undefined, (await getInfo()).counts?.images));
       } else if (rule.kind === 'layout') {
         const measured = await layout(doc, { offset: 0, limit: 100, includeBlocks: false });
         const geometryOk = args.requireValidGeometry === false || measured.sections.every((section) => section.geometryStatus === 'valid');
@@ -1010,91 +864,17 @@ async function acceptance(doc, input, context = {}) {
         });
         const anchorsOk = checks.every((check) => check.ok);
         const passed = pageOk && mappingOk && anchorsOk;
-        results.push(acceptanceResult(rule, passed ? 'passed' : 'failed', passed ? 'Exact pagination conditions passed.' : 'Exact pagination conditions failed.', { engine: exact.engine, exact: exact.exact, pageCount, pageOk, mappingOk, anchorsOk, checks, pdfSha256: exact.pdf?.sha256 }));
+        results.push(acceptanceResult(rule, passed ? 'passed' : 'failed', passed ? 'Exact pagination conditions passed.' : 'Exact pagination conditions failed.', { engine: exact.engine, exact: exact.exact, pageCount, pageOk, mappingOk, anchorsOk, checks, pdfSha256: exact.pdf?.sha256, sourceSha256: exact.sourceSha256 }));
       } else if (rule.kind === 'toc') {
-        const exact = await getRender();
-        const tocs = exact.toc ?? [];
-        const minEntries = args.minEntries ?? 0;
-        const required = args.required !== false;
-        const entries = tocs.flatMap((toc) => toc.entries ?? []);
-        const patternChecks = (args.entries ?? []).map((entry) => {
-          const expected = typeof entry === 'string' ? { text: entry } : entry;
-          const found = entries.filter((item) => normalizeCellText(item.text).includes(normalizeCellText(expected.text)));
-          const pageNumberOk = expected.page === undefined || found.some((item) => pageNumberValue(item.pageNumber) === Number(expected.page));
-          const targetParagraph = exact.paragraphs?.find((paragraph) => normalizeCellText(paragraph.text).includes(normalizeCellText(expected.text)));
-          const targetPage = targetParagraph?.page;
-          const renderedPageOk = expected.page === undefined || targetPage === undefined || Number(targetPage) === Number(expected.page);
-          return { text: expected.text, found: found.length > 0, pageNumberOk, targetPage, renderedPageOk, matches: found.slice(0, 5) };
-        });
-        const existsOk = required ? tocs.length > 0 : true;
-        const countOk = entries.length >= minEntries;
-        const patternsOk = patternChecks.every((check) => check.found && check.pageNumberOk && check.renderedPageOk);
-        const passed = existsOk && countOk && patternsOk;
-        results.push(acceptanceResult(rule, passed ? 'passed' : tocs.length || entries.length ? 'failed' : 'unknown', passed ? 'Table-of-contents conditions passed.' : tocs.length || entries.length ? 'Table-of-contents conditions failed.' : 'No table of contents was found.', { tocCount: tocs.length, entryCount: entries.length, existsOk, countOk, patternsOk, patternChecks, entries: entries.slice(0, 100) }));
+        results.push(checkToc(rule, await getRender()));
       } else if (rule.kind === 'crossReferences') {
-        const exact = await getRender();
-        const referenceInventory = await getReferences();
-        const listedTargets = new Set((referenceInventory.items ?? []).filter((item) => item.listed).map((item) => item.target));
-        const inventoryByTarget = new Map(
-          (referenceInventory.items ?? [])
-            .filter((item) => item.target)
-            .map((item) => [item.target, item]),
-        );
-        const fields = (exact.fields ?? []).filter((field) => ['REF', 'PAGEREF', 'NOTEREF'].includes(String(field.fieldType ?? '').toUpperCase()) || /^\s*(?:REF|PAGEREF|NOTEREF)\b/i.test(field.code ?? ''));
-        const types = args.types?.map((type) => type.toUpperCase());
-        const selected = types?.length ? fields.filter((field) => types.some((type) => new RegExp(`\\b${type}\\b`, 'i').test(field.code))) : fields;
-        const bookmarks = new Map((exact.bookmarks ?? []).map((bookmark) => [bookmark.name, bookmark]));
-        const checks = selected.map((field) => {
-          const target = field.target ? bookmarks.get(field.target) : undefined;
-          const listed = field.target ? listedTargets.has(field.target) : undefined;
-          const listedRecord = field.target ? inventoryByTarget.get(field.target) : undefined;
-          const listedOk = args.requireListed !== true || listed === true;
-          const cachedValue = String(field.result ?? listedRecord?.cached ?? listedRecord?.resolvedText ?? '').trim();
-          const cachedOk = args.requireCached === false || Boolean(cachedValue);
-          const resolved = cachedOk && listedOk && Boolean(cachedValue) && (!field.target || Boolean(target) || listed === true);
-          const expectedPage = target?.page ?? pageNumberValue(listedRecord?.resolvedText);
-          const actualPage = pageNumberValue(cachedValue);
-          const pageMatch = args.requirePageMatch === false || !/PAGEREF/i.test(field.code) || (expectedPage !== undefined && actualPage === expectedPage) || (listed === true && actualPage !== undefined);
-          return { index: field.index, code: field.code, result: field.result, cachedValue, page: field.page, target: field.target, targetPage: expectedPage, listed, listedOk, cachedOk, resolved, pageMatch, ok: resolved && pageMatch };
-        });
-        const unresolved = checks.filter((check) => !check.ok);
-        const passed = (args.requireAny === false || checks.length > 0) && unresolved.length <= (args.maxUnresolved ?? 0);
-        results.push(acceptanceResult(rule, passed ? 'passed' : checks.length ? 'failed' : 'unknown', passed ? 'Cross-reference conditions passed.' : checks.length ? 'Cross-reference conditions failed.' : 'No cross-reference fields were found.', { fields: checks, count: checks.length, unresolved: unresolved.length }));
+        results.push(checkReferences(rule, await getFields(), await getRender()));
       } else if (rule.kind === 'imageAnchors') {
-        const exact = await getRender();
-        const images = exact.images ?? [];
-        const captions = exact.captions ?? [];
-        const anchored = images.filter((image) => image.anchorNodeId || image.anchorParagraphIndex || image.paragraphIndex);
-        const captioned = images.filter((image) => image.captionNodeId && image.captionPage === image.page);
-        const minImages = args.minImages ?? 0;
-        const countOk = images.length >= minImages;
-        const anchorOk = args.requireAnchored === false || anchored.length === images.length;
-        const captionOk = args.requireCaption === false || captioned.length === images.length;
-        const pageOk = args.requireSamePage === false || captioned.length === images.length;
-        const belowOk = args.requireCaptionBelow === false || images.every((image) => {
-          if (!image.captionNodeId) return false;
-          const caption = captions.find((item) => item.nodeId === image.captionNodeId);
-          return caption?.topPt === undefined || image.topPt === undefined || Number(caption.topPt) >= Number(image.topPt);
-        });
-        const kindOk = !Array.isArray(args.kinds) || images.every((image) => args.kinds.includes(image.kind));
-        const passed = countOk && anchorOk && captionOk && pageOk && belowOk && kindOk;
-        const imageEvidence = images.map((image) => ({
-          index: image.index,
-          kind: image.kind,
-          page: image.page,
-          anchorParagraphIndex: image.anchorParagraphIndex ?? image.paragraphIndex,
-          anchorNodeId: image.anchorNodeId,
-          captionNodeId: image.captionNodeId,
-          captionPage: image.captionPage,
-          captionText: image.captionText,
-          captionDistance: image.captionDistance,
-          samePage: image.captionPage === image.page,
-        }));
-        results.push(acceptanceResult(rule, passed ? 'passed' : images.length ? 'failed' : 'unknown', passed ? 'Image-anchor conditions passed.' : images.length ? 'Image-anchor conditions failed.' : 'No images were found.', { imageCount: images.length, captionCount: captions.length, anchored: anchored.length, captioned: captioned.length, countOk, anchorOk, captionOk, pageOk, belowOk, kindOk, images: imageEvidence }));
+        results.push(checkImages(rule, (await getRender()).images, true));
       } else if (rule.kind === 'counts') {
         const field = args.field;
-        const actual = info.counts?.[field];
-        if (actual === undefined) {
+        const actual = (await getInfo()).counts?.[field];
+        if (!Number.isSafeInteger(actual) || actual < 0) {
           results.push(acceptanceResult(rule, 'unknown', `Count field ${field} is unavailable.`));
           continue;
         }
@@ -1105,52 +885,25 @@ async function acceptance(doc, input, context = {}) {
         const selected = allTables.filter((table) => args.tableOrdinal === undefined || table.tableOrdinal === args.tableOrdinal);
         const empty = selected.flatMap((table) => (table.cells ?? []).filter((cell) => cell.empty).map((cell) => ({ tableOrdinal: table.tableOrdinal, row: cell.row, column: cell.column })));
         const max = args.max ?? 0;
-        const passed = empty.length <= max;
-        results.push(acceptanceResult(rule, passed ? 'passed' : 'failed', passed ? 'Empty-cell count passed.' : 'Too many empty cells were found.', { emptyCount: empty.length, max, examples: empty.slice(0, 20) }));
+        const missing = args.tableOrdinal !== undefined && !selected.length;
+        const passed = !missing && empty.length <= max;
+        const message = missing ? 'The requested table is absent.' : passed ? 'Empty-cell count passed.' : 'Too many empty cells were found.';
+        results.push(acceptanceResult(rule, passed ? 'passed' : 'failed', message, {
+          tableOrdinal: args.tableOrdinal, tablesScanned: selected.length, totalTables: allTables.length,
+          emptyCount: empty.length, max, examples: empty.slice(0, 20),
+        }));
       } else if (rule.kind === 'dateOrder') {
         const allTables = await getTables();
         const selected = allTables.find((table) => table.tableOrdinal === args.tableOrdinal);
         if (!selected) {
-          results.push(acceptanceResult(rule, 'unknown', 'The requested date-order table is unavailable.'));
+          results.push(acceptanceResult(rule, 'failed', 'The requested date-order table is absent.', {
+            tableOrdinal: args.tableOrdinal, totalTables: allTables.length,
+          }));
           continue;
         }
-        const rows = cellRows(selected).map(({ row, cells }) => ({ row, cell: args.column === undefined ? cells.find((cell) => parseDate(cell.text)) : cells.find((cell) => cell.column === args.column), date: undefined })).map((item) => ({ ...item, date: parseDate(item.cell?.text) })).filter((item) => item.date);
-        const violations = rows.filter((item, index) => index > 0 && item.date.time < rows[index - 1].date.time);
-        const passed = rows.length > 0 && !violations.length;
-        results.push(acceptanceResult(rule, passed ? 'passed' : rows.length ? 'failed' : 'unknown', passed ? 'Date order passed.' : rows.length ? 'Date order is not monotonic.' : 'No dates were found.', { rows: rows.map((item) => ({ row: item.row, date: item.date.value })), violations: violations.map((item) => item.row) }));
+        results.push(checkDates(rule, selected, cellRows(selected)));
       } else if (rule.kind === 'paragraphFormat') {
-        const items = args.items ?? [];
-        const paragraphs = await getParagraphs();
-        if (!Array.isArray(items) || !items.length) {
-          results.push(acceptanceResult(rule, 'unknown', 'No paragraph conditions were supplied.'));
-          continue;
-        }
-        const checks = items.map((entry) => {
-          const expected = typeof entry === 'string' ? { text: entry } : entry;
-          const matcher = expected.text && expected.regex ? acceptanceRegex(expected.text, 'u') : expected.text;
-          const where = { ...(expected.styleId !== undefined ? { styleId: expected.styleId } : {}), ...(expected.where ?? {}) };
-          const matches = paragraphs.filter((row) => {
-            if (expected.type && row.type !== expected.type) return false;
-            if (matcher && !(typeof matcher === 'string' ? row.text.includes(matcher) : matcher.test(row.text))) return false;
-            return matchesProperties(row, where);
-          });
-          const min = expected.min ?? 1;
-          const max = expected.max;
-          const mismatches = matches.filter((row) => !matchesProperties(row, expected.properties ?? {}));
-          return {
-            text: expected.text,
-            type: expected.type,
-            styleId: expected.styleId,
-            count: matches.length,
-            min,
-            ...(max !== undefined && { max }),
-            mismatches: mismatches.slice(0, 10).map((row) => ({ nodeId: row.nodeId, text: row.text })),
-            ok: matches.length >= min && (max === undefined || matches.length <= max) && !mismatches.length,
-            nodes: matches.slice(0, 10).map((row) => row.nodeId),
-          };
-        });
-        const failed = checks.filter((check) => !check.ok);
-        results.push(acceptanceResult(rule, failed.length ? 'failed' : 'passed', failed.length ? 'Paragraph format conditions failed.' : 'Paragraph format conditions passed.', { checks }));
+        results.push(checkParagraphFormat(rule, await getParagraphs()));
       } else if (rule.kind === 'tableStructure') {
         const allTables = await getTables();
         const items = args.items ?? [];
@@ -1158,10 +911,28 @@ async function acceptance(doc, input, context = {}) {
           results.push(acceptanceResult(rule, 'unknown', 'No table structure conditions were supplied.'));
           continue;
         }
+        const headerPackage = items.some((entry) => typeof entry === 'object' && entry.repeatHeaderRows !== undefined)
+          ? await getPackage() : undefined;
         const checks = items.map((entry) => {
           const expected = typeof entry === 'number' ? { tableOrdinal: entry } : entry;
           const table = allTables.find((item) => item.tableOrdinal === expected.tableOrdinal);
           if (!table) return { tableOrdinal: expected.tableOrdinal, found: false, ok: false };
+          let repeatHeaders;
+          if (expected.repeatHeaderRows !== undefined) {
+            const xmlTables = xmlDescendants(xmlChild(headerPackage?.parts.get('word/document.xml'), 'body'), 'tbl');
+            const xmlTable = xmlTables[expected.tableOrdinal];
+            if (!xmlTable) repeatHeaders = { missing: true };
+            else {
+              const rows = xmlChildren(xmlTable, 'tr');
+              const actualRows = rows.flatMap((row, index) => {
+                const mark = xmlChild(xmlChild(row, 'trPr'), 'tblHeader');
+                return mark && !['false', 'off', '0'].includes(String(xmlAttr(mark, 'val') ?? 'true')) ? [index] : [];
+              });
+              repeatHeaders = { actual: actualRows, expected: expected.repeatHeaderRows,
+                ok: actualRows.length === expected.repeatHeaderRows.length &&
+                  actualRows.every((index, position) => index === [...expected.repeatHeaderRows].sort((a, b) => a - b)[position]) };
+            }
+          }
           const requiredCells = (expected.cells ?? []).map((cell) => {
             const actual = table.cells?.find((item) => item.row === cell.row && item.column === cell.column);
             const text = actual?.text ?? '';
@@ -1173,11 +944,14 @@ async function acceptance(doc, input, context = {}) {
           const ok = (expected.rows === undefined || table.rows === expected.rows) &&
             (expected.columns === undefined || table.columns === expected.columns) &&
             (expected.minCells === undefined || table.cellCount >= expected.minCells) &&
-            emptyOk && coverageOk && requiredCells.every((cell) => cell.ok);
-          return { tableOrdinal: expected.tableOrdinal, found: true, actual: { rows: table.rows, columns: table.columns, cellCount: table.cellCount, emptyCells: table.emptyCells, coverage: table.coverage }, emptyOk, coverageOk, cells: requiredCells, ok };
+            emptyOk && coverageOk && requiredCells.every((cell) => cell.ok) &&
+            (repeatHeaders === undefined || repeatHeaders.ok);
+          return { tableOrdinal: expected.tableOrdinal, found: true, actual: { rows: table.rows, columns: table.columns, cellCount: table.cellCount, emptyCells: table.emptyCells, coverage: table.coverage }, emptyOk, coverageOk, cells: requiredCells, ...(repeatHeaders && { repeatHeaders }), ok };
         });
-        const passed = checks.every((check) => check.ok);
-        results.push(acceptanceResult(rule, passed ? 'passed' : 'failed', passed ? 'Table structure conditions passed.' : 'Table structure conditions failed.', { checks }));
+        const failed = checks.some((check) => !check.ok && !check.repeatHeaders?.missing);
+        const unknown = checks.some((check) => check.repeatHeaders?.missing);
+        const status = failed ? 'failed' : unknown ? 'unknown' : 'passed';
+        results.push(acceptanceResult(rule, status, 'Table structure conditions ' + status + '.', { checks }));
       } else if (rule.kind === 'fieldIntegrity') {
         const fields = await getFields();
         const types = (args.types ?? args.fieldTypes ?? []).map((type) => String(type).toUpperCase());
@@ -1188,28 +962,10 @@ async function acceptance(doc, input, context = {}) {
         results.push(acceptanceResult(rule, passed ? 'passed' : selected.length ? 'failed' : 'unknown', passed ? 'Field integrity conditions passed.' : selected.length ? 'Field integrity conditions failed.' : 'No matching fields were found.', { count: selected.length, countOk, unresolved: unresolved.length, fields: unresolved.slice(0, 25) }));
       } else if (rule.kind === 'mediaAccessibility') {
         const exact = args.exact !== false || args.requireSamePage === true || args.requireCaptionBelow === true;
-        const images = await getMedia(exact);
-        const minImages = args.minImages ?? 0;
-        const countOk = images.length >= minImages;
-        const altOk = args.requireAlt === false || images.every((image) => image.hasAlt && !image.placeholderAlt);
-        const captionOk = args.requireCaption === false || images.every((image) => image.hasCaption);
-        const samePageOk = args.requireSamePage === false || images.every((image) => image.exact?.samePage === true);
-        const belowOk = args.requireCaptionBelow === false || images.every((image) => image.exact?.captionNodeId && image.exact?.captionPage === image.exact?.page);
-        const kindOk = !Array.isArray(args.kinds) || images.every((image) => args.kinds.includes(image.exact?.kind ?? image.placement));
-        const passed = countOk && altOk && captionOk && samePageOk && belowOk && kindOk;
-        results.push(acceptanceResult(rule, passed ? 'passed' : images.length ? 'failed' : 'unknown', passed ? 'Media accessibility conditions passed.' : images.length ? 'Media accessibility conditions failed.' : 'No images were found.', { imageCount: images.length, countOk, altOk, captionOk, samePageOk, belowOk, kindOk, images: images.map((image) => ({ imageId: image.imageId, alt: image.alt, hasAlt: image.hasAlt, placeholderAlt: image.placeholderAlt, captionText: image.captionText, exact: image.exact })) }));
+        const images = await (exact ? exactMedia() : sdkMedia());
+        results.push(checkImages(rule, images, exact));
       } else if (rule.kind === 'citationCoverage') {
-        const fields = await getFields();
-        const targetPattern = acceptanceRegex(args.targetPattern ?? '^_RefCit\\d+$', 'iu');
-        const citationFields = fields.filter((field) => field.fieldType === 'REF' && targetPattern.test(field.target ?? ''));
-        const bibliographyPattern = acceptanceRegex(args.bibliographyPattern ?? '^SEQ\\s+Ref\\b', 'iu');
-        const bibliographyFields = fields.filter((field) => bibliographyPattern.test(field.instruction ?? ''));
-        const cited = [...new Set(citationFields.map((field) => Number(field.cached)).filter(Number.isFinite))].sort((a, b) => a - b);
-        const listed = [...new Set(bibliographyFields.map((field) => Number(field.cached)).filter(Number.isFinite))].sort((a, b) => a - b);
-        const missingReferences = cited.filter((value) => !listed.includes(value));
-        const uncitedReferences = listed.filter((value) => !cited.includes(value));
-        const passed = citationFields.length > 0 && bibliographyFields.length > 0 && !missingReferences.length && (args.requireAllReferenced === false || !uncitedReferences.length);
-        results.push(acceptanceResult(rule, passed ? 'passed' : citationFields.length || bibliographyFields.length ? 'failed' : 'unknown', passed ? 'Citation coverage passed.' : citationFields.length || bibliographyFields.length ? 'Citation coverage failed.' : 'No citation or bibliography fields were found.', { citationCount: citationFields.length, bibliographyCount: bibliographyFields.length, cited, listed, missingReferences, uncitedReferences }));
+        results.push(checkCitations(rule, await getFields(), await getBlocks()));
       } else if (rule.kind === 'listIntegrity') {
         const allLists = await getLists();
         const selected = allLists.filter((item) =>
@@ -1241,31 +997,12 @@ async function acceptance(doc, input, context = {}) {
         const passed = selected.length > 0 && countOk && levelsOk && itemsOk;
         results.push(acceptanceResult(rule, passed ? 'passed' : selected.length ? 'failed' : 'unknown', passed ? 'List integrity conditions passed.' : selected.length ? 'List integrity conditions failed.' : 'No list items were found.', { itemCount: selected.length, countOk, levelsOk, levelMismatches, levelJumps, itemChecks, sequences: [...new Set(selected.map((item) => item.listId))] }));
       } else if (rule.kind === 'sectionGeometry') {
-        const allSections = await getSections();
-        const selected = allSections.filter((section) => args.sectionIndex === undefined || section.index === args.sectionIndex);
-        const geometryOk = args.requireValidGeometry === false || selected.every((section) => section.geometry.valid);
-        const countOk = (args.minSections === undefined || selected.length >= args.minSections) && (args.maxSections === undefined || selected.length <= args.maxSections);
-        const marginChecks = (args.margins ?? []).map((entry) => {
-          const expected = entry ?? {};
-          const section = selected.find((item) => item.index === expected.sectionIndex);
-          const actual = section?.margins ?? {};
-          const keys = ['top', 'right', 'bottom', 'left', 'gutter'].filter((key) => expected[key] !== undefined);
-          const ok = Boolean(section) && keys.every((key) => Number(actual[key]) === Number(expected[key]));
-          return { sectionIndex: expected.sectionIndex, found: Boolean(section), actual, expected, ok };
-        });
-        const columnChecks = (args.columns ?? []).map((entry) => {
-          const expected = entry ?? {};
-          const section = selected.find((item) => item.index === expected.sectionIndex);
-          const actual = section?.columns ?? {};
-          const keys = ['count', 'gap', 'equalWidth'].filter((key) => expected[key] !== undefined);
-          const ok = Boolean(section) && keys.every((key) => Number(actual[key]) === Number(expected[key]) || actual[key] === expected[key]);
-          return { sectionIndex: expected.sectionIndex, found: Boolean(section), actual, expected, ok };
-        });
-        const passed = selected.length > 0 && countOk && geometryOk && marginChecks.every((check) => check.ok) && columnChecks.every((check) => check.ok);
-        results.push(acceptanceResult(rule, passed ? 'passed' : selected.length ? 'failed' : 'unknown', passed ? 'Section geometry conditions passed.' : selected.length ? 'Section geometry conditions failed.' : 'No sections were found.', { sectionCount: selected.length, countOk, geometryOk, marginChecks, columnChecks, sections: selected }));
+        results.push(checkSections(rule, await getSections()));
       }
     } catch (error) {
-      results.push(acceptanceResult(rule, 'unknown', error.message, { code: error.code ?? 'RULE_ERROR' }));
+      results.push(acceptanceResult(rule, 'unknown', error.message, {
+        code: error.code ?? 'RULE_ERROR', ...(error.details?.coverage && { coverage: error.details.coverage }),
+      }));
     }
   }
   const passed = results.filter((result) => result.status === 'passed').length;
@@ -1323,30 +1060,6 @@ async function references(doc, input) {
   };
 }
 
-async function collect(fetchPage) {
-  const items = [];
-  const extras = [];
-  for await (const result of pages(fetchPage)) {
-    items.push(...(result.items ?? []));
-    extras.push(result);
-  }
-  return { items, pages: extras };
-}
-
-async function collectBlocks(doc) {
-  const blocks = [];
-  let offset = 0;
-  let total;
-  do {
-    const result = await doc.blocks.list({ offset, limit: 100, includeText: true });
-    total ??= result.total;
-    if (!Number.isInteger(total) || result.total !== total || result.blocks?.length > 100 || (!result.blocks?.length && offset < total))
-      fail('INCOMPLETE_PAGE', 'Re-read the document at a stable revision.');
-    blocks.push(...(result.blocks ?? []));
-    offset += result.blocks?.length ?? 0;
-  } while (offset < total);
-  return blocks;
-}
 
 function textLength(value) {
   return typeof value === 'string' ? [...value].length : 0;
@@ -1360,17 +1073,6 @@ function sectionFor(sections, ordinal) {
   );
 }
 
-function paragraphNodes(model) {
-  const nodes = new Map();
-  function visit(part) {
-    if (!part || typeof part !== 'object') return;
-    const para = part.paragraphIds?.paraId;
-    if (para && (part.paragraph || part.heading)) nodes.set(para, part);
-    for (const [key, value] of Object.entries(part)) if (key !== 'inlines') visit(value);
-  }
-  visit(model.body);
-  return nodes;
-}
 
 function layoutMetrics(block, node, section) {
   const paragraph = node?.paragraph ?? node?.heading;
@@ -1497,18 +1199,9 @@ function fieldTarget(instruction) {
 async function optionalList(fn, diagnostics, name) {
   try {
     const first = await fn({ offset: 0, limit: 100 });
-    if (!first.page) return first.items ?? [];
-    const items = [...(first.items ?? [])];
-    let offset = items.length;
-    const total = first.total;
-    while (offset < total) {
-      const next = await fn({ offset, limit: 100 });
-      if (!next.page || next.page.offset !== offset || next.page.returned !== next.items.length)
-        fail('INCOMPLETE_PAGE', 'Re-read the document at a stable revision.');
-      items.push(...next.items);
-      offset += next.items.length;
-    }
-    return items;
+    if (!first.page && Array.isArray(first.items) && (first.total ?? first.items.length) === first.items.length && !first.hasMore && first.next == null)
+      return first.items;
+    return (await collect((w) => w.offset ? fn(w) : first)).items;
   } catch (error) {
     diagnostics.push({ operation: name, code: error.code ?? 'UNAVAILABLE' });
     return [];
@@ -1664,7 +1357,7 @@ function paragraphPatchSteps(blockId, patch) {
 
 async function paragraphRepairPlan(doc, input) {
   if (!Object.keys(input.patch).length) fail('MISSING_PARAMETER', 'paragraphRepairPlan requires a non-empty patch.');
-  const inventory = await allParagraphs(doc, { ...input, includeProperties: true, maxText: 4000 });
+  const inventory = await allParagraphs(doc, { ...input, includeProperties: true });
   const matcher = input.text ? (input.regex ? acceptanceRegex(input.text, 'u') : (value) => value.includes(input.text)) : undefined;
   const selected = inventory.items.filter((row) => {
     if (input.type && row.type !== input.type) return false;
@@ -1673,10 +1366,25 @@ async function paragraphRepairPlan(doc, input) {
     if (matcher && !(typeof matcher === 'function' ? matcher(row.text) : matcher.test(row.text))) return false;
     return matchesProperties(row, input.where);
   });
-  const sliced = selected.slice(input.offset, input.offset + input.limit);
-  const steps = sliced.flatMap((row) => paragraphPatchSteps(row.nodeId, input.patch));
+  const pending = selected.map((row) => {
+    const patch = Object.fromEntries(Object.entries(input.patch).filter(([key, value]) => {
+      if (key === 'styleId') return row.styleId !== value;
+      if (key === 'flow' || key === 'keep') return !matchesProperties(row.direct, value);
+      return !matchesProperties(row.direct, { [key]: value });
+    }));
+    return { row, edits: paragraphPatchSteps(row.nodeId, patch) };
+  }).filter(({ edits }) => edits.length);
+  const sliced = [], steps = [];
+  for (const { row, edits } of pending.slice(input.offset, input.offset + input.limit)) {
+    if (steps.length + edits.length > 100) break;
+    sliced.push(row);
+    steps.push(...edits);
+  }
+  const next = input.offset + sliced.length;
+  const signature = createHash('sha256').update(JSON.stringify(steps)).digest('hex');
+  if (steps.length && signature === input.previousSignature) fail('NO_PROGRESS', 'The same edits are still pending. Inspect the readback before retrying.');
   return {
-    operation: 'paragraph-format',
+    operation: 'paragraph-format', signature, pending: pending.length, restartAfterEdit: 0,
     source: {
       text: input.text,
       styleId: input.styleId,
@@ -1686,6 +1394,7 @@ async function paragraphRepairPlan(doc, input) {
     },
     patch: input.patch,
     matched: selected.length,
+    next: next < pending.length ? next : undefined,
     generated: steps.length,
     steps,
     evidence: sliced.map((row) => ({ nodeId: row.nodeId, text: row.text, styleId: row.styleId, type: row.type })),
@@ -1693,13 +1402,13 @@ async function paragraphRepairPlan(doc, input) {
 }
 
 async function mediaRepairPlan(doc, input, context = {}) {
-  const inventory = await media(doc, { ...input, offset: 0, limit: 100, includeData: true }, context);
+  const inventory = await media(doc, { ...input, includeData: true }, context);
   const steps = [];
   const skipped = [];
   for (const image of inventory.items) {
     const provided = input.descriptions?.[image.imageId];
     const description = input.altFrom === 'provided' ? provided : image.captionText;
-    if (input.onlyMissing && image.hasAlt) {
+    if ((input.onlyMissing && image.hasAlt) || (description && description === image.description)) {
       skipped.push({ imageId: image.imageId, reason: 'ALT_ALREADY_PRESENT' });
       continue;
     }
@@ -1712,7 +1421,7 @@ async function mediaRepairPlan(doc, input, context = {}) {
   return {
     operation: 'images.setAltText',
     source: { exact: input.exact, onlyMissing: input.onlyMissing, altFrom: input.altFrom },
-    matched: inventory.items.length,
+    matched: inventory.total, next: inventory.next,
     generated: steps.length,
     steps,
     skipped,
@@ -1721,7 +1430,7 @@ async function mediaRepairPlan(doc, input, context = {}) {
 }
 
 async function captionRepairPlan(doc, input, context = {}) {
-  const inventory = await captions(doc, { ...input, exact: false, offset: 0, limit: 100 }, context);
+  const inventory = await captions(doc, { ...input, exact: false, ...fullWindow }, context);
   const matcher = input.text ? (input.regex ? acceptanceRegex(input.text, 'u') : (value) => value.includes(input.text)) : undefined;
   const selected = inventory.items.filter((item) => {
     if (input.label && item.label.toLowerCase() !== input.label.toLowerCase()) return false;
@@ -1729,18 +1438,15 @@ async function captionRepairPlan(doc, input, context = {}) {
     return matchesProperties(item, input.where);
   });
   const sliced = selected.slice(input.offset, input.offset + input.limit);
-  const steps = sliced.map((item) => ({
-    op: 'captions.update',
-    args: {
-      target: { kind: 'block', nodeType: 'paragraph', nodeId: item.nodeId },
-      patch: { text: input.patch.text },
-    },
+  const steps = sliced.filter((item) => item.text && item.text !== input.patch.text).map((item) => ({
+    op: 'replace', anchor: { blockId: item.nodeId, text: item.text }, args: { text: input.patch.text },
   }));
   return {
-    operation: 'captions.update',
+    operation: 'replace',
     source: { label: input.label, text: input.text, regex: input.regex, where: input.where },
     patch: input.patch,
     matched: selected.length,
+    next: input.offset + sliced.length < selected.length ? input.offset + sliced.length : undefined,
     generated: steps.length,
     steps,
     evidence: sliced.map((item) => ({ captionId: item.captionId, nodeId: item.nodeId, label: item.label, numberText: item.numberText, text: item.text })),
@@ -1748,28 +1454,23 @@ async function captionRepairPlan(doc, input, context = {}) {
 }
 
 async function tocRepairPlan(doc, input) {
-  const inventory = await toc(doc, { exact: false, includeEntries: false, offset: 0, limit: 100 });
-  const selected = inventory.items.slice(input.offset, input.offset + input.limit).filter((item, index) => input.tableOrdinal === undefined || index === input.tableOrdinal);
-  const steps = selected.map((item) => ({ op: 'toc.update', args: { target: { kind: 'block', nodeType: 'tableOfContents', nodeId: item.nodeId }, mode: input.mode } }));
+  const inventory = await toc(doc, { exact: false, includeEntries: false, ...fullWindow });
+  const selected = inventory.items.filter((item, index) => input.tableOrdinal === undefined || index === input.tableOrdinal);
+  const sliced = selected.slice(input.offset, input.offset + input.limit);
+  const steps = sliced.map((item) => ({ op: 'toc.update', args: { target: { kind: 'block', nodeType: 'tableOfContents', nodeId: item.nodeId }, mode: input.mode } }));
   return {
     operation: 'toc.update',
     source: { mode: input.mode, tableOrdinal: input.tableOrdinal },
     matched: selected.length,
+    next: input.offset + sliced.length < selected.length ? input.offset + sliced.length : undefined,
     generated: steps.length,
     steps,
-    evidence: selected.map((item) => ({ tocId: item.tocId, nodeId: item.nodeId, entryCount: item.entryCount })),
+    evidence: sliced.map((item) => ({ tocId: item.tocId, nodeId: item.nodeId, entryCount: item.entryCount })),
   };
 }
 
-function listItemAddress(item) {
-  return item.address ?? { kind: 'block', nodeType: 'listItem', nodeId: item.nodeId };
-}
-
 async function lists(doc, input) {
-  const native = [];
-  for await (const batch of pages((w) => doc.lists.list({ ...w, ...(input.in && { in: input.in }) }))) {
-    native.push(...(batch.items ?? []));
-  }
+  const native = await listRows(doc, input.in);
   let matcher;
   if (input.text) matcher = input.regex ? acceptanceRegex(input.text, 'u') : (value) => value.includes(input.text);
   const filtered = native.filter((item) => {
@@ -1781,19 +1482,7 @@ async function lists(doc, input) {
   });
   const items = [];
   const diagnostics = [];
-  for (const item of filtered) {
-    const row = {
-      id: item.id,
-      nodeId: item.address?.nodeId,
-      address: listItemAddress(item),
-      listId: item.listId,
-      marker: item.marker,
-      ordinal: item.ordinal,
-      path: item.path,
-      level: item.level,
-      kind: item.kind,
-      text: item.text ?? '',
-    };
+  for (const row of filtered) {
     if (input.includeState) {
       try {
         row.state = await doc.lists.getState({ target: row.address });
@@ -1844,11 +1533,17 @@ async function sections(doc, input) {
     const gutterIn = Number(margins.gutter ?? 0);
     const columns = item.columns ?? {};
     const count = Number(columns.count ?? 1) || 1;
+    const missing = [
+      ...['width', 'height'].filter((key) => !Number.isFinite(pageSetup[key])).map((key) => 'pageSetup.' + key),
+      ...['top', 'right', 'bottom', 'left', 'gutter'].filter((key) => !Number.isFinite(margins[key])).map((key) => 'margins.' + key),
+      ...(!Number.isInteger(columns.count) ? ['columns.count'] : []),
+    ];
     const usableWidthIn = widthIn - leftIn - rightIn - gutterIn;
     const usableHeightIn = heightIn - topIn - bottomIn;
     return {
-      sectionId: item.id,
+      sectionId: item.address?.sectionId ?? item.id,
       index: item.index,
+      missing,
       address: item.address ?? { kind: 'section', sectionId: item.id },
       range: item.range,
       pageSetup,
@@ -1878,30 +1573,30 @@ async function sections(doc, input) {
 
 async function listRepairPlan(doc, input) {
   if (!Object.keys(input.patch).length) fail('MISSING_PARAMETER', 'listRepairPlan requires a non-empty patch.');
-  const inventory = await lists(doc, { ...input, offset: 0, limit: 100, includeState: false });
-  const matcher = input.text ? (input.regex ? acceptanceRegex(input.text, 'u') : (value) => value.includes(input.text)) : undefined;
-  const selected = inventory.items.filter((item) => {
-    if (input.listId && item.listId !== input.listId) return false;
-    if (input.kind && item.kind !== input.kind) return false;
-    if (input.level !== undefined && item.level !== input.level) return false;
-    if (matcher && !(typeof matcher === 'function' ? matcher(item.text) : matcher.test(item.text))) return false;
-    return matchesProperties(item, input.where);
-  });
-  const sliced = selected.slice(input.offset, input.offset + input.limit);
+  const inventory = await lists(doc, { ...input, ...fullWindow, includeState: false });
+  const selected = inventory.items.filter((item) => matchesProperties(item, input.where));
+  const budget = Math.floor(100 / Object.keys(input.patch).length);
+  const sliced = selected.slice(input.offset, input.offset + Math.min(input.limit, budget));
   const steps = [];
+  const conversions = new Map();
+  const restarts = [];
   for (const item of sliced) {
     if (input.patch.level !== undefined && input.patch.level !== item.level)
       steps.push({ op: 'lists.setLevel', args: { target: item.address, level: input.patch.level } });
     if (input.patch.kind !== undefined && input.patch.kind !== item.kind)
-      steps.push({ op: 'lists.setType', args: { target: item.address, kind: input.patch.kind } });
+      conversions.set(item.listId, { op: 'lists.setType', args: { target: item.address, kind: input.patch.kind } });
     if (input.patch.value !== undefined)
-      steps.push({ op: 'lists.setValue', args: { target: item.address, value: input.patch.value } });
+      restarts.push({ op: 'lists.setValue', args: { target: item.address, value: input.patch.value } });
   }
+  // A mid-list restart may split the sequence. Convert each original sequence just once, before splitting it.
+  steps.push(...conversions.values(), ...restarts);
   return {
     operation: 'lists',
+    impact: await editImpact(doc, { steps }),
     source: { listId: input.listId, text: input.text, kind: input.kind, level: input.level, where: input.where },
     patch: input.patch,
     matched: selected.length,
+    next: input.offset + sliced.length < selected.length ? input.offset + sliced.length : undefined,
     generated: steps.length,
     steps,
     evidence: sliced.map((item) => ({ nodeId: item.nodeId, listId: item.listId, text: item.text, marker: item.marker, level: item.level, kind: item.kind })),
@@ -1910,11 +1605,12 @@ async function listRepairPlan(doc, input) {
 
 async function sectionRepairPlan(doc, input) {
   if (!input.patch.margins && !input.patch.columns) fail('MISSING_PARAMETER', 'sectionRepairPlan requires margins or columns.');
-  const inventory = await sections(doc, { offset: 0, limit: 100 });
+  const inventory = await sections(doc, fullWindow);
   const selected = inventory.items.filter((item) =>
     (input.sectionIndex === undefined || item.index === input.sectionIndex) && matchesProperties(item, input.where),
   );
-  const sliced = selected.slice(input.offset, input.offset + input.limit);
+  const budget = Math.floor(100 / Object.keys(input.patch).length);
+  const sliced = selected.slice(input.offset, input.offset + Math.min(input.limit, budget));
   const steps = [];
   for (const item of sliced) {
     if (input.patch.margins) steps.push({ op: 'sections.setPageMargins', args: { target: item.address, ...input.patch.margins } });
@@ -1922,9 +1618,11 @@ async function sectionRepairPlan(doc, input) {
   }
   return {
     operation: 'sections',
+    impact: await editImpact(doc, { steps }),
     source: { sectionIndex: input.sectionIndex, where: input.where },
     patch: input.patch,
     matched: selected.length,
+    next: input.offset + sliced.length < selected.length ? input.offset + sliced.length : undefined,
     generated: steps.length,
     steps,
     evidence: sliced.map((item) => ({ sectionId: item.sectionId, index: item.index, geometry: item.geometry, margins: item.margins, columns: item.columns })),
@@ -1960,6 +1658,7 @@ async function paragraph(doc, { blockId }) {
 }
 
 export const readers = {
+  'verse.editImpact': editImpact,
   'verse.paragraph': paragraph,
   'verse.style': async (doc, { id, type }) => {
     const model = await doc.get({ options: { includeResolved: true, includeProvenance: true } });

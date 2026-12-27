@@ -37,7 +37,7 @@ export function encode(value, budget = 8000) {
     truncated: true,
     characters: json.length,
     keys: typeof data === 'object' && data !== null ? Object.keys(data).slice(0, 25) : undefined,
-    hint: 'Narrow the read with path, pick, limit or offset. For an exact parameter schema, use catalog with op and param.',
+    hint: 'Use path, pick, limit or offset; for long read values use chunk:{offset:0,version}, then echo digest at nextOffset. For an exact parameter schema, use catalog with op and param.',
     preview: json.slice(0, Math.floor(budget / 3)),
   };
   return JSON.stringify(summary);

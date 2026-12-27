@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ruleArgs, ruleIndex } from './acceptance-contracts.mjs';
 import { fail, page, views } from './contracts.mjs';
 
 // File and session ownership stays with the host. Revision is captured on the bound handle.
@@ -55,7 +56,13 @@ export async function createCatalog(client, doc) {
       const op = lookup(name, mode);
       const result = { op: name, mode: op.mode, description: op.description, tracked: op.tracked };
       if (op.schema) {
-        const { properties, required } = z.toJSONSchema(op.schema, { io: 'input' });
+        if (name === 'verse.acceptance' && param?.startsWith('rules.')) {
+          const kind = param.slice('rules.'.length);
+          if (!own(ruleArgs, kind)) fail('UNKNOWN_PARAMETER', param);
+          return { ...result, kind, parameters: z.toJSONSchema(ruleArgs[kind], { io: 'input' }) };
+        }
+        const schema = name === 'verse.acceptance' ? op.schema.extend({ rules: ruleIndex }) : op.schema;
+        const { properties, required } = z.toJSONSchema(schema, { io: 'input' });
         if (param && !own(properties, param)) fail('UNKNOWN_PARAMETER', param);
         return { ...result, parameters: param ? properties[param] : properties, required };
       }

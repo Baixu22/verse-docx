@@ -33,6 +33,7 @@
       "id": "figure-and-table-captions",
       "kind": "captions",
       "args": {
+        "exact": true,
         "items": [
           { "id": "figures", "prefix": "图", "start": 1, "contiguous": true, "requireImages": true },
           { "id": "tables", "prefix": "表", "start": 1, "contiguous": true }
@@ -49,14 +50,6 @@
         "requireSamePage": true,
         "requireCaptionBelow": true,
         "kinds": ["inline", "floating"]
-      }
-    },
-    {
-      "id": "section-geometry",
-      "kind": "sectionGeometry",
-      "args": {
-        "minSections": 1,
-        "requireValidGeometry": true
       }
     }
   ],

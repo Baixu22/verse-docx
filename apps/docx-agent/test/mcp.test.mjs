@@ -30,6 +30,11 @@ test('stdio MCP exposes four tools, previews without a file and reads a verified
     };
     const { version, result } = await invoke('read', { op: 'verse.find', args: { text: 'Bold and italic' } });
     assert.equal(result.total, 1);
+    const query = { op: 'verse.find', args: { text: 'Bold and italic' }, path: 'items.0.anchor.text' };
+    const first = (await invoke('read', { ...query, chunk: { version, offset: 0, length: 6 } })).result;
+    const last = (await invoke('read', { ...query, chunk: { version, offset: first.nextOffset, digest: first.digest } })).result;
+    assert.equal(JSON.parse(first.text + last.text), 'Bold and italic');
+    await invoke('read', { ...query, chunk: { version, offset: 6, digest: 'stale' } }, true);
     const args = {
       version,
       steps: [{ op: 'replace', anchor: result.items[0].anchor, args: { text: 'Updated heading' } }],

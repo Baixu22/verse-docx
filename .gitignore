@@ -51,6 +51,7 @@ reports/
 *.tsbuildinfo
 
 # Planning and progress tracking documents
+/.agent-workbench/task-forest/
 **/plan/progress.md
 wrangler/
 codex.config.json

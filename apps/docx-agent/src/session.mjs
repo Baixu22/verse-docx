@@ -1,7 +1,11 @@
+import { createHash } from 'node:crypto';
 import { createCatalog } from './catalog.mjs';
 import { fail, tools } from './contracts.mjs';
 import { audit, select } from './audit.mjs';
-import { readers, resolveAnchor } from './views.mjs';
+import { readers } from './views.mjs';
+import { confirmImpact } from './impact.mjs';
+import { advanceAnchors, currentTarget, prepareAnchors } from './anchors.mjs';
+import { renderScope, requiresRenderedFile } from './render-scope.mjs';
 
 function success(result, op) {
   const receipt = result?.receipt ?? result;
@@ -35,10 +39,10 @@ function argumentsFrom({ args, bind }, receipts) {
 export async function bindDocument(client, doc, context = {}) {
   const catalog = await createCatalog(client, doc);
 
-  async function read({ op: name, args, path, pick }) {
+  async function read({ op: name, args, path, pick }, scope) {
     const op = catalog.lookup(name, 'read');
     const input = await catalog.validate(op, args);
-    const value = op.schema ? await readers[name](doc, input, context) : await op.invoke(input);
+    const value = op.schema ? await readers[name](doc, input, scope) : await op.invoke(input);
     success(value, name);
     const selected = select(value, path);
     if (!pick) return selected;
@@ -56,7 +60,13 @@ export async function bindDocument(client, doc, context = {}) {
     if ((await revision()) !== expected) fail('STALE_REVISION', 'Inspect the current version before retrying.');
   }
 
+  async function verify(checks, details) {
+    return renderScope(context, (scope) => audit((query) => read(query, scope), checks, details));
+  }
+
   async function edit(input) {
+    if (!context.deferExactPostconditions && input.after.some((check) => requiresRenderedFile(check, false)))
+      fail('RENDER_SOURCE_MISSING', 'A live edit requires structural postconditions. Export and audit an isolated DOCX for exact evidence.');
     const generated = input.plan ? await readers['verse.repairPlan'](doc, input.plan) : undefined;
     const steps = generated?.steps ?? input.steps;
     if (!steps?.length) fail('EMPTY_PLAN', 'The requested repair plan matched no editable ranges.');
@@ -79,21 +89,26 @@ export async function bindDocument(client, doc, context = {}) {
     }
     for (const { op, args, bind, expectFrom } of [...(input.before ?? []), ...input.after]) {
       const reader = catalog.lookup(op, 'read');
-      if (!bind) await catalog.validate(reader, args);
+      // A receipt may supply includeEvidence, but never the conditions that authorize a live edit.
+      if (!bind || op === 'verse.acceptance') await catalog.validate(reader, args);
+      if (op === 'verse.acceptance' && Object.keys(bind ?? {}).some((key) => key !== 'includeEvidence'))
+        fail('INVALID_BINDING', 'Supply acceptance rules before editing.');
       if (expectFrom) await catalog.validate(catalog.lookup(expectFrom.op, 'read'), expectFrom.args);
       checkBindings({ args, bind }, prepared.length);
     }
     await checkRevision(version);
     if (input.before) {
-      const preflight = await audit(read, input.before);
+      const preflight = await verify(input.before);
       if (!preflight.ok) fail('PRECONDITION_FAILED', 'The source does not match the requested conditions.', preflight);
     }
-    for (const [index, { op, step, anchor }] of prepared.entries()) {
+    await prepareAnchors(doc, prepared);
+    const verifyImpact = await confirmImpact(doc, steps, input.confirmImpact);
+    for (const [index, { op, step, anchor, selection }] of prepared.entries()) {
       try {
         const args = argumentsFrom(step, receipts);
         const params = { ...args, expectedRevision: version };
         if (anchor) {
-          params.target = (await resolveAnchor(doc, anchor)).target;
+          params.target = await currentTarget(doc, selection);
           if (op.name === 'replace') params.expectedText = anchor.text;
         }
         await checkRevision(version);
@@ -108,8 +123,9 @@ export async function bindDocument(client, doc, context = {}) {
         if (result?.document?.revision != null && current !== String(result.document.revision))
           fail('STALE_REVISION', 'Another change followed this operation.');
         version = current;
+        if (selection) advanceAnchors(selection, args.text);
       } catch (error) {
-        throw Object.assign(error, { details: { step: index, op: op.name, applied } });
+        throw Object.assign(error, { details: { ...error.details, step: index, op: op.name, applied, lastVerifiedRevision: version } });
       }
     }
     try {
@@ -117,12 +133,17 @@ export async function bindDocument(client, doc, context = {}) {
         ...check,
         args: argumentsFrom({ ...check, bind }, receipts),
       }));
-      const checks = await audit(read, after, input.details);
+      const impact = await verifyImpact?.(doc);
+      const immediate = context.deferExactPostconditions
+        ? after.filter((check) => !requiresRenderedFile(check, true))
+        : after;
+      const checks = await verify(immediate, input.details);
       if (!checks.ok) fail('POSTCONDITION_FAILED', 'The modified document failed verification.', { checks });
       await checkRevision(version);
-      return { version, applied, checks, after, ...(generated && { plan: generated }) };
+      if (verifyImpact) context.onImpact?.(verifyImpact);
+      return { version, applied, checks, after, ...(generated && { plan: generated }), ...(impact && { impact }) };
     } catch (error) {
-      throw Object.assign(error, { details: { ...error.details, applied } });
+      throw Object.assign(error, { details: { ...error.details, applied, lastVerifiedRevision: version } });
     }
   }
 
@@ -138,9 +159,19 @@ export async function bindDocument(client, doc, context = {}) {
       name === 'catalog'
         ? select(await catalog.describe(input), input.path)
         : name === 'audit'
-          ? await audit(read, input.checks, input.details)
-          : await read(input);
+          ? await verify(input.checks, input.details)
+          : await renderScope(context, (scope) => read(input, scope));
     await checkRevision(version);
+    const chunk = input.chunk;
+    if (chunk) {
+      if (chunk.version !== (context.sourceVersion ?? version)) fail('STALE_REVISION', 'Read the current version before resuming.');
+      const json = JSON.stringify(result);
+      const digest = createHash('sha256').update(json).digest('hex');
+      if ((chunk.offset || chunk.digest) && chunk.digest !== digest) fail('EVIDENCE_CHANGED', 'Select a stable evidence path and restart from offset zero.');
+      const text = json.slice(chunk.offset, chunk.offset + chunk.length);
+      const end = chunk.offset + text.length;
+      return { version, result: { digest, text, total: json.length, nextOffset: end < json.length ? end : undefined } };
+    }
     return { version, result };
   };
 }

@@ -1,24 +1,19 @@
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import { copyFile, link, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { SuperDocClient } from '@superdoc/sdk';
 import { fail, tools } from './contracts.mjs';
 import { bindDocument } from './session.mjs';
 import { inlineEvidence } from './views.mjs';
+import { collectBlocks } from './inventory.mjs';
+import { listRows, paragraphFlow, sectionId, sectionRows } from './impact.mjs';
+import { fingerprint } from './render-scope.mjs';
 
-async function fingerprint(file) {
-  if (!file) return 'new';
-  const hash = createHash('sha256');
-  for await (const part of createReadStream(file)) hash.update(part);
-  return hash.digest('hex');
-}
-
-async function withDoc(client, file, fn) {
+async function withDoc(client, file, fn, context) {
   const doc = await client.open(file ? { doc: file } : {});
   try {
-    return await fn(doc, await bindDocument(client, doc, { sourceFile: file }));
+    return await fn(doc, await bindDocument(client, doc, { sourceFile: file, ...context }));
   } finally {
     await doc.close({ discard: true });
   }
@@ -26,18 +21,21 @@ async function withDoc(client, file, fn) {
 
 async function snapshot(doc) {
   const { counts } = await doc.info();
-  const { blocks, total } = await doc.blocks.list({ includeText: true });
-  if (blocks.length !== total) fail('INCOMPLETE_PAGE', 'Incomplete block list.');
+  const blocks = await collectBlocks(doc);
+  const model = await doc.get({ options: { includeResolved: true, includeProvenance: false } });
   return {
     counts,
     blocks: new Map(blocks.map((b) => [b.nodeId, [b.nodeType, b.styleId, b.text]])),
     inline: await inlineEvidence(doc),
+    lists: new Map((await listRows(doc)).map((row) => [row.nodeId, row])),
+    sections: new Map((await sectionRows(doc)).map((row) => [sectionId(row), row])),
+    flow: paragraphFlow(model),
   };
 }
 
 function changedKeys(a, b) {
   return [...new Set([...a.keys(), ...b.keys()])].filter(
-    (id) => JSON.stringify(a.get(id)) !== JSON.stringify(b.get(id)),
+    (id) => !isDeepStrictEqual(a.get(id), b.get(id)),
   );
 }
 
@@ -48,6 +46,9 @@ function differences(from, to) {
   }
   const changed = changedKeys(from.blocks, to.blocks);
   const spans = changedKeys(from.inline.byBlock, to.inline.byBlock);
+  const lists = changedKeys(from.lists, to.lists);
+  const sections = changedKeys(from.sections, to.sections);
+  const flow = changedKeys(from.flow, to.flow);
   const order = [...from.blocks.keys()].filter((id) => to.blocks.has(id));
   const reordered = [...to.blocks.keys()].filter((id) => from.blocks.has(id)).some((id, i) => order[i] !== id);
   return {
@@ -57,6 +58,12 @@ function differences(from, to) {
     reordered,
     changedRunRangesOrStyles: spans.length,
     runExamples: spans.slice(0, 8),
+    changedListItems: lists.length,
+    listExamples: lists.slice(0, 8),
+    changedSections: sections.length,
+    sectionExamples: sections.slice(0, 8),
+    changedParagraphFlow: flow.length,
+    flowExamples: flow.slice(0, 8),
     incompleteRunEvidence: from.inline.incomplete || to.inline.incomplete,
   };
 }
@@ -71,6 +78,7 @@ async function editFile(client, source, input, dir) {
   if (source) await copyFile(source, copy);
   if ((await fingerprint(copy)) !== input.version) fail('STALE_SOURCE', 'Inspect the current file before editing.');
   const candidate = join(dir, 'candidate.docx');
+  let verifyImpact;
   const { applied, initial, modified, after, plan } = await withDoc(client, copy, async (doc, run) => {
     const initial = await snapshot(doc);
     const { revision } = await doc.info();
@@ -79,14 +87,19 @@ async function editFile(client, source, input, dir) {
     const saved = await doc.save({ out: candidate });
     if (!saved.saved) fail('SAVE_FAILED', 'SDK did not confirm the save.');
     return { applied, initial, modified, after, plan };
+  }, {
+    sourceVersion: source ? input.version : undefined,
+    deferExactPostconditions: true,
+    onImpact: (verify) => { verifyImpact = verify; },
   });
 
-  const { checks, final } = await withDoc(client, candidate, async (doc, run) => {
+  const version = await fingerprint(candidate);
+  const { checks, final, impact } = await withDoc(client, candidate, async (doc, run) => {
     const { result: checks } = await run('audit', { checks: after, details: input.details });
     if (!checks.ok) fail('REOPEN_FAILED', 'Saved document failed verification.', checks);
-    return { checks, final: await snapshot(doc) };
-  });
-  const version = await fingerprint(candidate);
+    return { checks, final: await snapshot(doc), impact: await verifyImpact?.(doc) };
+  }, { sourceVersion: version });
+  if ((await fingerprint(candidate)) !== version) fail('STALE_CANDIDATE', 'The candidate changed during verification.');
   if ((await fingerprint(source)) !== input.version) fail('STALE_SOURCE', 'The source changed during verification.');
   // Same-volume publication fails atomically if another writer claimed this filename.
   if (input.output) await link(candidate, docx(input.output));
@@ -95,6 +108,7 @@ async function editFile(client, source, input, dir) {
     sourceVersion: input.version,
     applied,
     ...(plan && { plan }),
+    ...(impact && { impact }),
     checks,
     changes: differences(initial, final),
     saveDifferences: differences(modified, final),
@@ -115,7 +129,7 @@ export async function runFile(source, name, request = {}) {
       await client.connect();
       if (name === 'edit') return await editFile(client, source, input, dir);
       const version = await fingerprint(source);
-      const { result } = await withDoc(client, source, (_, run) => run(name, input));
+      const { result } = await withDoc(client, source, (_, run) => run(name, input), { sourceVersion: source ? version : undefined });
       if ((await fingerprint(source)) !== version) fail('STALE_SOURCE', 'The file changed during the read.');
       return { version, result };
     } finally {

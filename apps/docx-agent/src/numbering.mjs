@@ -1,0 +1,155 @@
+import { acceptanceResult } from './acceptance-evidence.mjs';
+
+function sequence(values, { start = 1, end, contiguous }) {
+  const unique = [...new Set(values)].sort((a, b) => a - b);
+  const missing = [];
+  let cursor = start;
+  for (const value of unique) {
+    if (value < start || value > (end ?? Infinity)) continue;
+    while (cursor < value && missing.length < 100) missing.push(cursor++);
+    cursor = value + 1;
+  }
+  while (cursor <= end && missing.length < 100) missing.push(cursor++);
+  const extra = unique.filter((v) => v < start || v > (end ?? Infinity));
+  return { values: unique, missing, extra, failed: Boolean(contiguous && (missing.length || extra.length)) };
+}
+
+function regions(blocks, heading = '参考文献') {
+  const at = blocks.findIndex((b) => !b.tableContext && b.text.trim() === heading);
+  if (at < 0) return { body: blocks, bibliography: [], divided: false };
+  const rest = blocks.slice(at + 1);
+  const stop = rest.findIndex((b) => b.type === 'heading' || /^(附录|致谢|Acknowledgements)\s*/iu.test(b.text));
+  return { body: blocks.slice(0, at), bibliography: stop < 0 ? rest : rest.slice(0, stop), divided: true };
+}
+
+export function checkNumbering(rule, blocks) {
+  const { scope = 'body', pattern = '\\[(\\d+)\\]', heading } = rule.args;
+  const parts = regions(blocks, heading);
+  const values = [], unparsed = [];
+  for (const row of parts[scope]) {
+    for (const match of row.text.matchAll(new RegExp(pattern, 'gu'))) {
+      const value = Number(match[1] ?? match[0]);
+      if (!match[0] || !Number.isSafeInteger(value)) unparsed.push(row.nodeId);
+      else values.push(value);
+    }
+  }
+  const result = sequence(values, rule.args);
+  return acceptanceResult(rule, !values.length || unparsed.length ? 'unknown' : result.failed ? 'failed' : 'passed',
+    'Checked numbering within the selected region.', { scope, ...result, unparsed, occurrences: values.length });
+}
+
+export function checkCaptions(rule, rows, render, images) {
+  const checks = rule.args.items.map((item) => {
+    const groups = new Map(), captions = [], unparsed = [];
+    for (const row of rows) {
+      const text = row.text.trimStart();
+      if (!text.startsWith(item.prefix) || row.tableContext) continue;
+      const label = /^\s*((?:[A-Z]|\d+)(?:\s*[-.]\s*\d+)*)(?=\s|[：:）)]|$)/iu.exec(text.slice(item.prefix.length));
+      if (!label || !/\d$/u.test(label[1])) {
+        if (/^(?:caption|题注)$/iu.test(row.styleId)) unparsed.push(row.nodeId);
+        continue;
+      }
+      const numberText = label[1].replace(/\s/gu, '');
+      const parts = numberText.split(/[-.]/u);
+      const value = Number(parts.pop());
+      if (!Number.isSafeInteger(value)) { unparsed.push(row.nodeId); continue; }
+      const group = parts.join('.');
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(value);
+      const match = render?.captions?.find((c) => c.nodeId === row.nodeId && c.numberText === numberText);
+      captions.push({ nodeId: row.nodeId, numberText, mapped: Boolean(match), paired: match?.imageCandidates?.length === 1 });
+    }
+    const sequences = [...groups].map(([group, values]) => ({ group, ...sequence(values, item),
+      duplicateOrReversed: values.some((v, i) => i && v <= values[i - 1]) }));
+    const failed = sequences.some((s) => s.failed || (item.contiguous && s.duplicateOrReversed)) ||
+      (item.requireImages && images < captions.length);
+    const unknown = !captions.length || unparsed.length > 0 || captions.some((c) =>
+      (render && !c.mapped) || (item.requireImages && render && !c.paired));
+    return { prefix: item.prefix, sequences, captions, unparsed, images, status: failed ? 'failed' : unknown ? 'unknown' : 'passed' };
+  });
+  return acceptanceResult(rule, checks.some((c) => c.status === 'failed') ? 'failed' :
+    checks.some((c) => c.status === 'unknown') ? 'unknown' : 'passed', 'Checked caption sequences by chapter.', { checks });
+}
+
+function citationNumbers(text) {
+  const values = [];
+  for (const part of text.split(/[,，、]/u)) {
+    const match = /^\s*(\d+)(?:\s*[-–]\s*(\d+))?\s*$/u.exec(part);
+    if (!match) return;
+    const start = Number(match[1]), end = Number(match[2] ?? match[1]);
+    if (!start || !Number.isSafeInteger(end) || start > end || end - start > 1000) return;
+    for (let i = start; i <= end; i++) values.push(i);
+  }
+  return values;
+}
+
+export function checkCitations(rule, fields, blocks) {
+  const { args } = rule;
+  if (args.style === 'authorYear') {
+    const { body, bibliography, divided } = regions(blocks, args.heading);
+    const citationPattern = new RegExp(args.authorYearCitationPattern ??
+      '\\(([\\p{L}][\\p{L}\\p{M}\\x27’ -]*?),\\s*((?:19|20)\\d{2}[a-z]?)\\)', 'giu');
+    const entryPattern = new RegExp(args.authorYearEntryPattern ??
+      '^\\s*([\\p{L}][\\p{L}\\p{M}\\x27’ -]*?)(?:,\\s*[^()]*)?\\s*\\(((?:19|20)\\d{2}[a-z]?)\\)', 'iu');
+    const citations = [], references = [], unparsed = [];
+    const key = (author, year) => author.trim().replace(/\s+/gu, ' ').toLocaleLowerCase() + '|' + year.toLowerCase();
+    if (divided) {
+      for (const block of body) for (const match of block.text.matchAll(citationPattern))
+        citations.push(key(match[1], match[2]));
+      for (const block of bibliography) {
+        if (!block.text.trim()) continue;
+        const match = entryPattern.exec(block.text);
+        if (match) references.push(key(match[1], match[2]));
+        else unparsed.push(block.nodeId);
+      }
+    }
+    const cited = [...new Set(citations)], listed = [...new Set(references)];
+    const missingReferences = cited.filter((value) => !listed.includes(value));
+    const uncitedReferences = listed.filter((value) => !cited.includes(value));
+    const incomplete = !divided || !listed.length || !citations.length || unparsed.length > 0;
+    const failed = missingReferences.length > 0 ||
+      (args.requireAllReferenced !== false && uncitedReferences.length > 0);
+    return acceptanceResult(rule, failed ? 'failed' : incomplete ? 'unknown' : 'passed',
+      'Compared author-year citations and bibliography entries.', {
+        mode: 'authorYear', citationCount: citations.length, bibliographyCount: references.length,
+        cited, listed, missingReferences, uncitedReferences, unparsed,
+        patterns: {
+          citation: args.authorYearCitationPattern ?? 'surname, year in parentheses',
+          entry: args.authorYearEntryPattern ?? 'first-author surname and year in parentheses',
+        },
+      });
+  }
+  const target = new RegExp(args.targetPattern ?? '^_RefCit\\d+$', 'iu');
+  const seq = new RegExp(args.bibliographyPattern ?? '^SEQ\\s+Ref\\b', 'iu');
+  const citations = [], references = [], unparsed = [];
+  const gaps = new Set();
+  const add = (list, text, id) => {
+    const parsed = citationNumbers(text);
+    if (parsed && (list !== references || parsed.length === 1)) list.push(...parsed);
+    else { unparsed.push(id); gaps.add(list); }
+  };
+  const native = fields.filter((f) => ['CITATION', 'BIBLIOGRAPHY'].includes(f.fieldType));
+  for (const f of fields) {
+    const list = f.fieldType === 'REF' && target.test(f.target) ? citations : seq.test(f.instruction.trim()) ? references : undefined;
+    if (!list) continue;
+    if (!f.complete) { unparsed.push(f.id); gaps.add(list); }
+    else add(list, /^\[(.*)\]$/u.exec(f.cached)?.[1] ?? f.cached, f.id);
+  }
+  const mode = citations.length || references.length || unparsed.length ? 'fields' : native.length ? 'native' : 'text';
+  const { body, bibliography, divided } = regions(blocks, args.heading);
+  if (mode === 'text' && divided) {
+    for (const b of body) for (const m of b.text.matchAll(/\[([^\]]*)\]/gu)) add(citations, m[1], b.nodeId);
+    for (const b of bibliography) if (b.text.trim()) add(references, /^\s*\[([^\]]+)\]/u.exec(b.text)?.[1] ?? '', b.nodeId);
+  }
+  const cited = [...new Set(citations)], listed = [...new Set(references)];
+  const missingReferences = cited.filter((v) => !listed.includes(v));
+  const uncitedReferences = listed.filter((v) => !cited.includes(v));
+  const incomplete = unparsed.length || native.length || (!listed.length && !cited.length);
+  const failed = listed.length !== references.length || (!native.length && (
+    (missingReferences.length && !gaps.has(references)) ||
+    (args.requireAllReferenced !== false && uncitedReferences.length && !gaps.has(citations))));
+  return acceptanceResult(rule, failed ? 'failed' : incomplete ? 'unknown' : 'passed', 'Compared citations and bibliography entries.', {
+    mode, citationCount: citations.length, bibliographyCount: references.length, cited, listed, missingReferences, uncitedReferences,
+    unparsed, nativeFields: native.map((f) => f.id),
+  });
+}

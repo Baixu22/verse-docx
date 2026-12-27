@@ -1,0 +1,104 @@
+{
+  "school": "示例甲校",
+  "program": "学术论文",
+  "stage": "盲审",
+  "sources": [
+    {
+      "source": "教学示例（非学校正式规范）",
+      "edition": "演示版1",
+      "clause": "摘要与目录",
+      "stages": [
+        "署名",
+        "盲审"
+      ],
+      "rules": [
+        {
+          "id": "abstract",
+          "kind": "abstract",
+          "args": {
+            "heading": "摘要",
+            "keywordsLabel": "关键词",
+            "separator": "；",
+            "min": 1,
+            "max": 500,
+            "minKeywords": 3,
+            "maxKeywords": 5
+          }
+        },
+        {
+          "id": "contents",
+          "kind": "toc",
+          "args": {
+            "required": false,
+            "minEntries": 0,
+            "verifyPageTargets": true
+          }
+        }
+      ]
+    },
+    {
+      "source": "教学示例（非学校正式规范）",
+      "edition": "演示版1",
+      "clause": "署名封面",
+      "stages": [
+        "署名"
+      ],
+      "rules": [
+        {
+          "id": "identity",
+          "kind": "tableLabels",
+          "args": {
+            "tableOrdinal": 0,
+            "labels": [
+              "姓名"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "source": "教学示例（非学校正式规范）",
+      "edition": "演示版1",
+      "clause": "匿名提交",
+      "stages": [
+        "盲审"
+      ],
+      "rules": [
+        {
+          "id": "identity",
+          "kind": "requiredText",
+          "args": {
+            "scope": "document",
+            "patterns": [
+              {
+                "text": "示例姓名",
+                "min": 0,
+                "max": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "source": "教学示例（非学校正式规范）",
+      "edition": "演示版1",
+      "clause": "建议字数",
+      "stages": [
+        "署名",
+        "盲审"
+      ],
+      "rules": [
+        {
+          "id": "title-count",
+          "kind": "counts",
+          "args": {
+            "field": "headings",
+            "min": 3
+          },
+          "severity": "warning"
+        }
+      ]
+    }
+  ]
+}

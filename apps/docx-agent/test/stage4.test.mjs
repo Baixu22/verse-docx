@@ -22,8 +22,9 @@ test('caption repair plans target stable caption block addresses', async () => {
   });
   assert.equal(response.result.matched, 1);
   assert.equal(response.result.generated, 1);
-  assert.equal(response.result.steps[0].op, 'captions.update');
-  assert.equal(response.result.steps[0].args.target.nodeType, 'paragraph');
+  assert.equal(response.result.steps[0].op, 'replace');
+  assert.equal(response.result.steps[0].anchor.blockId, response.result.evidence[0].nodeId);
+  assert.equal(response.result.steps[0].anchor.text, response.result.evidence[0].text);
 });
 
 test('TOC inventory returns native entries and repair steps', async () => {

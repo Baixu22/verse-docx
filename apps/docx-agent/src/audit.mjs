@@ -12,10 +12,18 @@ export function select(data, path) {
   return walk(data, path.split('.'));
 }
 
+export function equalObservation(actual, expected, tolerance) {
+  if (tolerance === undefined) return isDeepStrictEqual(actual, expected);
+  if (!Number.isFinite(actual) || !Number.isFinite(expected)) return false;
+  // Compare against the inclusive endpoints: subtracting two rounded inch values can
+  // put an exact half-twip boundary just beyond the tolerance.
+  return actual >= expected - tolerance && actual <= expected + tolerance;
+}
+
 function evaluate(value, { expect, compare, tolerance }) {
   if (value === undefined || (value === null && expect !== null)) fail('MISSING_VALUE', 'Evidence is missing.');
   const numeric = typeof expect === 'number' && typeof value === 'number';
-  const equal = (v) => (tolerance === undefined ? isDeepStrictEqual(v, expect) : Math.abs(v - expect) <= tolerance);
+  const equal = (v) => equalObservation(v, expect, tolerance);
   if (compare === 'every') {
     if (!Array.isArray(value) || !value.length || value.some((v) => v == null && expect !== null))
       fail('MISSING_VALUE', 'A non-empty array with complete observations is required.');
@@ -116,6 +124,12 @@ export async function audit(read, checks, details = false) {
       const actual = select(data, path);
       const passed = evaluate(actual, { ...check, expect });
       result = { status: passed ? 'passed' : 'failed', actual, expect };
+      if (op === 'verse.acceptance' && path === 'ok' && expect === true && !passed) {
+        if (data.unknown > 0 && data.failed === 0) result.status = 'unknown';
+        result.rules = data.results.filter((rule) => rule.status !== 'passed').slice(0, 8).map(
+          ({ id, kind, status, message, evidence }) => ({ id, kind, status, message, evidence }),
+        );
+      }
       const pairwise =
         check.compare === 'eq' && Array.isArray(actual) && Array.isArray(expect) && (!passed || actual.length > 10);
       if (check.compare === 'every' || pairwise) {

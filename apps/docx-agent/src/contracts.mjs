@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { acceptanceRules } from './acceptance-contracts.mjs';
 
 const id = z.string().min(1);
 const index = z.int().nonnegative();
@@ -43,7 +44,7 @@ const step = z.strictObject({
   op: id,
   args: object.default({}),
   bind,
-  anchor: anchor.optional().describe('Bind target from a single exact text match immediately before this operation.'),
+  anchor: anchor.optional().describe('Select one exact match in the input version; recheck its position and context before use.'),
 });
 
 const formatScope = {
@@ -73,6 +74,7 @@ const paragraphPatch = z.strictObject({
   outlineLevel: z.int().min(0).max(9).nullable().optional(),
 });
 const paragraphRepairPlan = z.strictObject({
+  previousSignature: id.optional(),
   text: id.optional(),
   regex: z.boolean().default(false),
   styleId: id.optional(),
@@ -141,34 +143,12 @@ const sectionRepairPlan = z.strictObject({
   offset: index.default(0),
   limit: z.int().min(1).max(100).default(100),
 });
-const acceptanceRule = z.strictObject({
-  id,
-  kind: z.enum([
-    'requiredText',
-    'outline',
-    'tableLabels',
-    'numbering',
-    'captions',
-    'layout',
-    'pagination',
-    'toc',
-    'crossReferences',
-    'imageAnchors',
-    'counts',
-    'emptyCells',
-    'dateOrder',
-    'paragraphFormat',
-    'tableStructure',
-    'fieldIntegrity',
-    'mediaAccessibility',
-    'citationCoverage',
-    'listIntegrity',
-    'sectionGeometry',
-  ]),
-  severity: z.enum(['error', 'warning', 'info']).default('error'),
-  args: object.default({}),
-});
+const editSteps = z.array(step).min(1).max(100);
 export const views = {
+  'verse.editImpact': [
+    'Inspect shared scope before editing. Review affected sequences, sections and style consumers before confirming.',
+    z.strictObject({ steps: editSteps }),
+  ],
   'verse.overview': ['Counts and paged outline without document paths or capabilities.', z.strictObject(pagination)],
   'verse.paragraph': [
     'Inspect a body paragraph or heading by blockId, including table paragraphs. Returns paragraph properties and the referenced style without inline text.',
@@ -325,7 +305,7 @@ export const views = {
     mediaRepairPlan,
   ],
   'verse.captionRepairPlan': [
-    'Generate captions.update steps for matching captions without mutating the document.',
+    'Generate anchored description replacement steps for matching captions without mutating the document.',
     captionRepairPlan,
   ],
   'verse.tocRepairPlan': [
@@ -370,9 +350,9 @@ export const views = {
     }),
   ],
   'verse.acceptance': [
-    'Run caller-defined thesis and DOCX acceptance rules against complete structured evidence. Rules remain template-independent and return pass, fail or unknown with evidence.',
+    'Check caller-defined DOCX rules. Use catalog with param rules.<kind> for strict args. Results: passed, failed or unknown.',
     z.strictObject({
-      rules: z.array(acceptanceRule).min(1).max(100),
+      rules: acceptanceRules,
       includeEvidence: z.boolean().default(true),
     }),
   ],
@@ -394,6 +374,8 @@ export const tools = {
     'Read a native operation or use the verse overview, search, formatting, layout, relation and repair-plan views.',
     z.strictObject({
       ...query,
+      chunk: z.strictObject({ offset: index, length: z.int().min(1).max(1000).default(1000), version: id,
+        digest: id.optional() }).optional().describe('Resume JSON text on a pinned version; echo digest after the first chunk.'),
       pick: z
         .array(id)
         .min(1)
@@ -412,7 +394,9 @@ export const tools = {
     'Apply ordered SDK operations to the inspected version. Supply at least one observable postcondition. File mode previews unless output is set.',
     z.strictObject({
       version: id,
-      steps: z.array(step).min(1).max(100).optional(),
+      steps: editSteps.optional(),
+      confirmImpact: z.string().regex(/^[a-f0-9]{64}$/).optional()
+        .describe('Reviewed confirmation from verse.editImpact or a shared repair plan, for these exact steps.'),
       plan: repairPlan.optional().describe('Generate steps from the current document using verse.repairPlan.'),
       before: checks.optional(),
       after: z.array(check({ bind })).min(1).max(100),

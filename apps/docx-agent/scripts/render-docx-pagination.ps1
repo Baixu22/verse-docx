@@ -12,6 +12,8 @@ $PdfPath = [IO.Path]::GetFullPath($PdfPath)
 $wdExportFormatPDF = 17
 $wdStatisticPages = 2
 $wdActiveEndPageNumber = 3
+$wdActiveEndAdjustedPageNumber = 1
+$wdCollapseStart = 1
 $wdActiveEndSectionNumber = 2
 $wdHorizontalPositionRelativeToPage = 5
 $wdVerticalPositionRelativeToPage = 6
@@ -31,6 +33,7 @@ function Safe-Information([object]$range, [int]$kind) {
 
 function Safe-Number([object]$value) {
   try {
+    if ($null -eq $value) { return $null }
     $number = [double]$value
     if ([double]::IsNaN($number) -or [double]::IsInfinity($number)) { return $null }
     return [math]::Round($number, 2)
@@ -42,10 +45,11 @@ function Safe-Property([object]$object, [string]$name) {
 }
 
 function Find-ParagraphIndex([object]$paragraphs, [object]$position) {
+  if ($null -eq $position) { return $null }
   try { $start = [int]$position } catch { return $null }
   foreach ($paragraph in $paragraphs) {
     try {
-      if ($null -ne $paragraph.start -and $null -ne $paragraph.end -and $start -ge [int]$paragraph.start -and $start -le [int]$paragraph.end) {
+      if ($null -ne $paragraph.start -and $null -ne $paragraph.end -and $start -ge [int]$paragraph.start -and $start -lt [int]$paragraph.end) {
         return [int]$paragraph.paragraphIndex
       }
     } catch {}
@@ -65,22 +69,24 @@ function Story-Name([object]$storyType) {
 
 $word = $null
 $document = $null
+$options = $null
+$savedOptions = @{}
 $stage = 'start'
 try {
   $stage = 'open-word'
   $word = New-Object -ComObject Word.Application
   $word.Visible = $false
   $word.DisplayAlerts = 0
+  $word.AutomationSecurity = 3
+  $options = $word.Options
+  foreach ($name in @('UpdateLinksAtOpen', 'UpdateFieldsAtPrint', 'UpdateLinksAtPrint')) {
+    $savedOptions[$name] = $options.$name
+    $options.$name = $false
+  }
+  $stage = 'open-document'
   $document = $word.Documents.Open($InputPath, $false, $true, $false)
   $stage = 'repaginate'
   $document.Repaginate()
-  try { $document.Fields.Update() | Out-Null } catch {}
-  try {
-    for ($i = 1; $i -le $document.TablesOfContents.Count; $i++) { $document.TablesOfContents.Item($i).Update() | Out-Null }
-  } catch {}
-  $document.Repaginate()
-  $stage = 'export-pdf'
-  $document.ExportAsFixedFormat($PdfPath, $wdExportFormatPDF)
 
   $stage = 'paragraphs'
   $paragraphs = New-Object System.Collections.Generic.List[object]
@@ -92,6 +98,7 @@ try {
       paragraphIndex = $i
       text = $text
       style = (Safe-Property $paragraph.Style 'NameLocal')
+      outlineLevel = (Safe-Property $paragraph 'OutlineLevel')
       page = (Safe-Information $range $wdActiveEndPageNumber)
       section = (Safe-Information $range $wdActiveEndSectionNumber)
       leftPt = (Safe-Information $range $wdHorizontalPositionRelativeToPage)
@@ -104,13 +111,18 @@ try {
 
   $stage = 'bookmarks'
   $bookmarks = New-Object System.Collections.Generic.List[object]
+  $document.Bookmarks.ShowHidden = $true
   for ($i = 1; $i -le $document.Bookmarks.Count; $i++) {
     $bookmark = $document.Bookmarks.Item($i)
     $range = $bookmark.Range
+    $point = $range.Duplicate
+    $point.Collapse($wdCollapseStart)
     $bookmarks.Add([pscustomobject]@{
       name = [string]$bookmark.Name
       text = (Clean-Text $range.Text)
-      page = (Safe-Information $range $wdActiveEndPageNumber)
+      page = (Safe-Information $point $wdActiveEndPageNumber)
+      adjustedPage = (Safe-Information $point $wdActiveEndAdjustedPageNumber)
+      story = (Story-Name (Safe-Property $range 'StoryType'))
       paragraphIndex = (Find-ParagraphIndex $paragraphs (Safe-Property $range 'Start'))
       start = (Safe-Property $range 'Start')
       end = (Safe-Property $range 'End')
@@ -194,13 +206,45 @@ try {
   for ($i = 1; $i -le $document.TablesOfContents.Count; $i++) {
     $table = $document.TablesOfContents.Item($i)
     $entries = New-Object System.Collections.Generic.List[object]
-    for ($j = 1; $j -le $table.Entries.Count; $j++) {
-      $entry = $table.Entries.Item($j)
-      $range = $entry.Range
+    $tableRange = $table.Range
+    for ($j = 1; $j -le $tableRange.Paragraphs.Count; $j++) {
+      $p = $tableRange.Paragraphs.Item($j)
+      $start = [Math]::Max([int]$tableRange.Start, [int]$p.Range.Start)
+      $end = [Math]::Min([int]$tableRange.End, [int]$p.Range.End)
+      if ($end -le $start) { continue }
+      $range = $document.Range($start, $end)
+      $display = Clean-Text $range.Text
+      if (-not $display) { continue }
+      $parts = $display -split '\t'
+      $label = $null
+      $entryText = $display
+      if ($parts.Count -gt 1 -and $parts[-1].Trim() -match '^(?:[0-9]+|[ivxlcdm]+)$') {
+        $label = $parts[-1].Trim()
+        $entryText = ($parts[0..($parts.Count-2)] -join ' ').Trim()
+      }
+      $targets = New-Object System.Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
+      for ($k = 1; $k -le $range.Hyperlinks.Count; $k++) {
+        $link = $range.Hyperlinks.Item($k)
+        if ([int]$link.Range.Start -lt $start -or [int]$link.Range.End -gt $end) { continue }
+        $sub = [string](Safe-Property $link 'SubAddress')
+        if ($sub -and -not (Safe-Property $link 'Address')) { [void]$targets.Add($sub) }
+      }
+      # PAGEREF may be nested under the TOC field and absent from Document.Fields.
+      for ($k = 1; $k -le $range.Fields.Count; $k++) {
+        $field = $range.Fields.Item($k)
+        if ([int]$field.Result.Start -lt $start -or [int]$field.Result.End -gt $end) { continue }
+        $code = Clean-Text (Safe-Property $field.Code 'Text')
+        if ($code -match '(?i)^\s*PAGEREF\s+(?:"([^"]+)"|([^\s\\"]+))') {
+          $name = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+          [void]$targets.Add($name)
+        }
+      }
       $entries.Add([pscustomobject]@{
-        index = $j
-        text = (Clean-Text (Safe-Property $entry 'Text'))
-        pageNumber = (Safe-Property $entry 'PageNumber')
+        index = $entries.Count + 1
+        text = $entryText
+        displayText = $display
+        pageNumber = $label
+        targets = @($targets | ForEach-Object { $_ })
         page = (Safe-Information $range $wdActiveEndPageNumber)
         start = (Safe-Property $range 'Start')
         end = (Safe-Property $range 'End')
@@ -208,8 +252,10 @@ try {
     }
     $toc.Add([pscustomobject]@{
       index = $i
-      page = (Safe-Information $table.Range $wdActiveEndPageNumber)
-      entries = @($entries)
+      page = (Safe-Information $tableRange $wdActiveEndPageNumber)
+      start = $tableRange.Start
+      end = $tableRange.End
+      entries = $entries.ToArray()
     })
   }
 
@@ -277,6 +323,8 @@ try {
     })
   }
 
+  $stage = 'export-pdf'
+  $document.ExportAsFixedFormat($PdfPath, $wdExportFormatPDF)
   $stage = 'pages'
   $pageCount = [int]$document.ComputeStatistics($wdStatisticPages, $false)
   $pages = New-Object System.Collections.Generic.List[object]
@@ -322,6 +370,9 @@ try {
   throw "Word pagination failed at stage '$stage': $($_.Exception.Message)"
 } finally {
   if ($document) { try { $document.Close($false) | Out-Null } catch {} }
+  if ($options) {
+    foreach ($name in $savedOptions.Keys) { try { $options.$name = $savedOptions[$name] } catch {} }
+  }
   if ($word) { try { $word.Quit() | Out-Null } catch {} }
   [gc]::Collect()
   [gc]::WaitForPendingFinalizers()

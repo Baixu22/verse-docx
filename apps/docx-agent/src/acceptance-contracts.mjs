@@ -1,0 +1,177 @@
+import { z } from 'zod';
+
+const text = z.string().min(1);
+const index = z.int().nonnegative();
+const positive = z.int().positive();
+const flag = z.boolean().optional();
+const many = (item) => z.array(item).min(1);
+const shorthand = (item) => many(z.union([text, item]));
+const bounds = { min: index.optional(), max: index.optional() };
+const within = (min = 0, max = Infinity, value = min) => min <= value && value <= max;
+const validBounds = ({ min, max, expect }) => within(min, max, expect);
+const validCount = ({ min = 1, max }) => within(min, max);
+const oneOf = (a, b) => (args) => (args[a] !== undefined) !== (args[b] !== undefined);
+const regex = text.refine((pattern) => {
+  try {
+    new RegExp(pattern, 'u');
+    return true;
+  } catch {
+    return false;
+  }
+}, 'Invalid Unicode regular expression.');
+const validPattern = (item) => !item.regex || regex.safeParse(item.text).success;
+const patterns = shorthand(z.strictObject({
+  text, regex: flag, ...bounds,
+  unit: z.enum(['occurrences', 'blocks']).optional().describe('Default: non-overlapping occurrences within each block.'),
+})
+  .refine(validPattern, 'Invalid regular expression.')
+  .refine(validCount, 'Invalid count range (min defaults to 1).'));
+const headings = shorthand(z.strictObject({ text, level: index.max(9).optional() }));
+const labels = shorthand(z.strictObject({
+  label: text, tableOrdinal: index.optional(), value: z.string().optional(), valueNonEmpty: flag,
+  valueRegex: regex.optional(),
+}));
+const sequence = { start: index.optional(), end: index.optional(), contiguous: flag };
+const validSequence = ({ start = 1, end }) => within(start, end);
+const pageTarget = z.strictObject({ nodeId: text.optional(), text: text.optional(), page: positive.optional() })
+  .refine(oneOf('nodeId', 'text'), 'Specify either nodeId or text.');
+const images = {
+  minImages: index.optional(), kinds: many(z.enum(['inline', 'floating'])).optional(),
+  requireCaption: flag, requireSamePage: flag, requireCaptionBelow: flag,
+};
+const fieldTypes = many(text).optional();
+const list = { level: index.max(8).optional(), kind: z.enum(['ordered', 'bullet']).optional() };
+const properties = z.record(text, z.unknown()).refine((v) => Object.keys(v).length > 0, 'Expected property paths.');
+const paragraph = z.strictObject({
+  text: text.optional(), regex: flag, styleId: text.optional(), type: z.enum(['paragraph', 'heading']).optional(),
+  where: properties.optional().describe('Filters candidates before counting. Not a format assertion.'),
+  properties: properties.optional().describe('Each selected paragraph must satisfy all supplied dot paths.'),
+  ...bounds,
+}).refine(validPattern, 'A regex requires valid pattern text.')
+  .refine(validCount, 'Invalid count range (min defaults to 1).')
+  .refine((item) => Object.keys(item).length > 0, 'Provide a selector, count or properties.')
+  .refine((item) => item.styleId === undefined || item.where?.styleId === undefined, 'Specify styleId only once.');
+const cell = z.strictObject({ row: index, column: index, text: z.string().optional(), valueRegex: regex.optional() });
+const table = z.strictObject({
+  tableOrdinal: index, rows: index.optional(), columns: index.optional(), minCells: index.optional(),
+  maxEmptyCells: index.optional(), minCoverage: z.number().min(0).max(1).optional(), cells: many(cell).optional(),
+  repeatHeaderRows: many(index).optional(),
+});
+const dimension = z.number().optional();
+const sectionCheck = (shape) => many(z.strictObject({ sectionIndex: index, ...shape })
+  .refine((item) => Object.keys(item).length > 1, 'Specify at least one section property.')).optional();
+
+// This registry is shared by validation and per-kind catalog discovery. Keep selector aliases exclusive:
+// providing two different sets must never silently discard one of them.
+export const ruleArgs = {
+  typography: z.strictObject({ text, properties: z.strictObject({
+    ascii: text.optional(), eastAsia: text.optional(), hAnsi: text.optional(),
+    line: positive.optional(), lineRule: z.enum(['auto', 'exact', 'atLeast']).optional(),
+    firstLine: index.optional(), firstLineChars: index.optional(), left: z.int().optional(),
+  }).refine((v) => Object.keys(v).length > 0, 'Specify typography properties.') }),
+  runningStories: z.strictObject({ items: many(z.strictObject({ sectionIndex: index, area: z.enum(['header', 'footer']),
+    variant: z.enum(['first', 'even', 'default']), first: flag, evenOdd: flag, restart: flag, start: index.optional(),
+    format: text.optional(), linked: flag, active: flag, text: z.string().optional(), pageField: flag, linkMode: z.enum(['linked', 'own', 'inherited-default']).optional(),
+    headerTwips: index.optional(), footerTwips: index.optional(), gutterTwips: index.optional(),
+  }).refine((v) => Object.keys(v).length > 3, 'Specify story conditions.')) }),
+  abstract: z.strictObject({
+    heading: text, keywordsLabel: text, separator: z.enum([';', '；', ',', '，', '、']),
+    unit: z.enum(['words', 'characters']).optional(), ...bounds, minKeywords: positive.optional(), maxKeywords: positive.optional(),
+  }).refine((r) => validBounds(r) && within(r.minKeywords, r.maxKeywords), 'Invalid abstract or keyword range.'),
+  requiredText: z.strictObject({
+    patterns: patterns.optional(), items: patterns.optional(),
+    scope: z.enum(['extracted', 'document']).optional()
+      .describe('Document reads stored DOCX XML text and identity attributes from a versioned file.'),
+    regions: many(z.enum(['body', 'headers', 'footers', 'notes', 'comments', 'properties', 'otherXml'])).optional(),
+  }).refine((v) => !v.regions || v.scope === 'document', 'Regions require document scope.')
+    .refine(oneOf('patterns', 'items'), 'Supply patterns or items, not both.'),
+  outline: z.strictObject({
+    items: headings.optional(), required: headings.optional(), exactOrder: flag,
+    order: z.enum(['any', 'subsequence', 'exact']).optional().describe('Exact requires the entire outline, including duplicates.'),
+  }).refine(oneOf('items', 'required'), 'Supply items or required, not both.')
+    .refine((v) => v.exactOrder === undefined || v.order === undefined, 'Supply order or exactOrder, not both.'),
+  tableLabels: z.strictObject({
+    tableOrdinal: index.optional().describe('Zero-based scope for every label. Item scopes must agree.'),
+    labels: labels.optional(), items: labels.optional(),
+  }).refine(oneOf('labels', 'items'), 'Supply labels or items, not both.')
+    .refine(({ tableOrdinal, labels, items }) => tableOrdinal === undefined || (labels ?? items ?? []).every(
+      (item) => item.tableOrdinal === undefined || item.tableOrdinal === tableOrdinal,
+    ), 'A label cannot override the rule tableOrdinal.'),
+  numbering: z.strictObject({ scope: z.enum(['body', 'bibliography']).optional(), heading: text.optional(), pattern: regex.optional(), ...sequence }).refine(validSequence, 'Invalid numbering range.'),
+  captions: z.strictObject({
+    exact: flag,
+    items: many(z.strictObject({ id: text.optional(), prefix: text, ...sequence, requireImages: flag })
+      .refine(validSequence, 'Invalid caption range.')),
+  }),
+  layout: z.strictObject({ requireValidGeometry: flag, maxEstimatedPages: positive.optional(), allowOverflow: flag }),
+  pagination: z.strictObject({
+    pageCount: positive.optional(), minPages: index.optional(), maxPages: positive.optional(),
+    requireMappedBlocks: flag, pageOf: many(pageTarget).optional(),
+  }).refine((v) => within(v.minPages, v.maxPages, v.pageCount), 'Invalid page range.'),
+  toc: z.strictObject({
+    required: flag, minEntries: index.optional(), verifyPageTargets: flag,
+    entries: shorthand(z.strictObject({ text, page: positive.optional() })).optional(),
+  }),
+  crossReferences: z.strictObject({
+    types: many(z.string().regex(/^(REF|PAGEREF|NOTEREF)$/i)).optional(),
+    requireListed: flag, requireCached: flag, requirePageMatch: flag, requireAny: flag, maxUnresolved: index.optional(),
+  }),
+  imageAnchors: z.strictObject({ ...images, requireAnchored: flag }),
+  counts: z.strictObject({
+    field: z.enum(['words', 'characters', 'paragraphs', 'headings', 'tables', 'images', 'comments',
+      'trackedChanges', 'sdtFields', 'lists', 'pages']),
+    expect: index.optional(), ...bounds,
+  })
+    .refine((v) => v.expect !== undefined || v.min !== undefined || v.max !== undefined, 'Supply expect, min or max.')
+    .refine(validBounds, 'Invalid count range.'),
+  emptyCells: z.strictObject({ tableOrdinal: index.optional(), max: index.optional() }),
+  dateOrder: z.strictObject({
+    tableOrdinal: index, column: index.optional(), startRow: index.optional(), endRow: index.optional(),
+  }).refine((v) => within(v.startRow, v.endRow), 'Invalid row range (zero-based, inclusive).'),
+  paragraphFormat: z.strictObject({ items: shorthand(paragraph) }),
+  tableStructure: z.strictObject({ items: many(z.union([index, table])) }),
+  equations: z.strictObject({
+    min: index.optional(), max: index.optional(), requireNumbered: flag,
+    numberPattern: regex.optional(), alignment: z.enum(['left', 'center', 'right', 'both']).optional(),
+  }).refine(validBounds, 'Invalid equation count range.'),
+  fieldIntegrity: z.strictObject({
+    types: fieldTypes, fieldTypes, ...bounds, requireComplete: flag, requireCached: flag, requireListed: flag,
+    maxUnresolved: index.optional(),
+  }).refine((v) => !v.types || !v.fieldTypes, 'Specify only one of types and fieldTypes.')
+    .refine(validBounds, 'Invalid field count range.'),
+  mediaAccessibility: z.strictObject({ ...images, exact: flag, requireAlt: flag }),
+  citationCoverage: z.strictObject({
+    heading: text.optional(), targetPattern: regex.optional(), bibliographyPattern: regex.optional(), requireAllReferenced: flag,
+    style: z.enum(['numeric', 'authorYear']).optional(),
+    authorYearCitationPattern: regex.optional().describe('Author-year mode. Capture surname in group 1 and year in group 2.'),
+    authorYearEntryPattern: regex.optional().describe('Author-year mode. Capture first-author surname in group 1 and year in group 2.'),
+  }),
+  listIntegrity: z.strictObject({
+    listId: text.optional(), ...list, minItems: index.optional(), maxItems: index.optional(), requireContiguousLevels: flag,
+    items: shorthand(z.strictObject({ text: text.optional(), regex: flag, ...list, marker: text.optional() })
+      .refine(validPattern, 'A regex requires valid pattern text.')
+      .refine((item) => Object.keys(item).some((k) => k !== 'regex'), 'Specify a list condition.')).optional(),
+  }).refine((v) => within(v.minItems, v.maxItems), 'Invalid list count range.'),
+  sectionGeometry: z.strictObject({
+    sectionIndex: index.optional(), minSections: index.optional(), maxSections: index.optional(), requireValidGeometry: flag,
+    margins: sectionCheck({ top: dimension, right: dimension, bottom: dimension, left: dimension, gutter: dimension })
+      .describe('Inches; zero-based section index. Length comparisons allow half a twip of storage rounding.'),
+    columns: sectionCheck({ count: positive.optional(), gap: z.number().nonnegative().optional(), equalWidth: flag }),
+  }).refine((v) => within(v.minSections, v.maxSections), 'Invalid section count range.')
+    .refine((v) => v.sectionIndex === undefined || [...(v.margins ?? []), ...(v.columns ?? [])].every(
+      (check) => check.sectionIndex === v.sectionIndex,
+    ), 'Section checks must be within the selected section.'),
+};
+
+const common = { id: text, severity: z.enum(['error', 'warning', 'info']).default('error') };
+const rule = z.discriminatedUnion('kind', Object.entries(ruleArgs).map(([kind, args]) =>
+  z.strictObject({ ...common, kind: z.literal(kind), args: args.prefault({}) }),
+));
+export const acceptanceRules = many(rule).max(100)
+  .refine((rules) => new Set(rules.map(({ id }) => id)).size === rules.length, 'Duplicate acceptance rule id.');
+
+// The entire discriminated union exceeds the default transport budget. Publish its index first.
+export const ruleIndex = many(z.strictObject({
+  ...common, kind: z.enum(Object.keys(ruleArgs)),
+  args: z.object({}).loose().describe('Use catalog with param rules.<kind> for the strict args schema.'),
+})).max(100);

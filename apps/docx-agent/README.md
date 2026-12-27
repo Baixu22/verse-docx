@@ -78,10 +78,11 @@ node $cli catalog $file
 | `verse.acceptance` | `rules`、`includeEvidence` | 执行调用方定义的模板无关验收规则，返回 `passed`、`failed`、`unknown` 和可回读证据 |
 | `verse.paragraphRepairPlan` | `text`、`regex`、`styleId`、`where`、`patch` | 根据段落文本、样式或属性条件生成 `styles.paragraph.*` 和 `format.paragraph.*` SDK 步骤，不修改文档 |
 | `verse.mediaRepairPlan` | `exact`、`onlyMissing`、`altFrom`、`descriptions` | 根据题注或调用方提供的描述生成 `images.setAltText` 步骤，返回已跳过图片和生成依据 |
-| `verse.captionRepairPlan` | `label`、`text`、`where`、`patch.text` | 根据题注标签或文本生成 `captions.update` 步骤，保留题注地址和原始编号证据 |
+| `verse.captionRepairPlan` | `label`、`text`、`where`、`patch.text` | 根据题注标签或文本生成带原描述和段落锚点的 replace 步骤，保留题注地址和原始编号证据 |
 | `verse.tocRepairPlan` | `mode`、`tableOrdinal` | 根据目录清单生成 `toc.update` 步骤，可只更新页码或重建全部目录 |
 | `verse.lists` | `listId`、`text`、`kind`、`level`、`includeState` | 返回列表项、序列 ID、标记文本、序号路径、层级和可选 `lists.getState` 编号证据 |
 | `verse.sections` | `sectionIndex` | 返回节的页面尺寸、边距、栏配置、段落范围、页眉页脚引用和可用排版区域 |
+| `verse.editImpact` | `steps` | 写前核对共享列表、节和样式的影响范围，返回本组步骤的确认值 |
 | `verse.listRepairPlan` | `text`、`where`、`patch` | 根据实际列表项生成 `lists.setLevel`、`lists.setType`、`lists.setValue` 步骤，不修改文档 |
 | `verse.sectionRepairPlan` | `sectionIndex`、`where`、`patch` | 根据节的实际地址生成 `sections.setPageMargins` 和 `sections.setColumns` 步骤，不修改文档 |
 
@@ -90,6 +91,10 @@ node $cli catalog $file
 规则由调用方提供，工具不内置学校模板。仓库附带开题报告示例 [opening-report.acceptance.json](../../examples/thesis/opening-report.acceptance.json)，覆盖标题和章节、封面表格字段、引用编号、图表题注、几何排版、文档计数、进度表空单元格和日期顺序。
 
 细粒度规则包括 `paragraphFormat`、`tableStructure`、`fieldIntegrity`、`mediaAccessibility`、`citationCoverage`、`listIntegrity` 和 `sectionGeometry`。这些规则只依赖调用方提供的条件，不假设学校的标题名称、字体或版式。`fieldIntegrity` 会检查域是否完整、是否有缓存结果以及交叉引用目标是否存在。`mediaAccessibility` 会区分真实 alt 文本和 Word 默认的 `Picture 1` 占位文本。`citationCoverage` 会对比正文 REF 域与参考文献 SEQ 域的编号集合。`listIntegrity` 检查列表序列、层级路径、标记和指定项。`sectionGeometry` 检查节的有效可用区域、边距和栏配置。
+
+用 `catalog` 查询 `{"op":"verse.acceptance","param":"rules"}` 获取类型索引，再用 `param:"rules.tableLabels"` 等查询各类型参数。每次验收的规则 ID 必须唯一；未知参数、冲突的作用域或非法范围会拒绝请求。封面表号可在 `tableLabels.args.tableOrdinal` 统一指定，也可按标签指定（从 0 起）。段落规则用 `where` 过滤候选，用 `properties` 断言全部候选的格式，避免把不合格段落预先过滤掉。
+
+`requiredText` 默认按块内非重叠出现次数计数；模式项写 `unit:"blocks"` 才按块计。正文抽取不能证明全文匿名，限定正文排除项须显式写 `scope:"extracted"`。`outline` 的 `order:"exact"`（或 `exactOrder:true`）要求完整序列，允许夹入其他标题用 `order:"subsequence"`。`dateOrder` 默认逐行解析中文年月日，表头需用 `startRow` 排除，可用 `endRow` 限定末行（从 0 起，含两端）。节边距和栏间距按英寸比较，只容许半 twip 存储舍入差。缺失属性标记待核，不当作零。
 
 需要把 Word 的真实分页纳入验收时，使用 [opening-report.exact.acceptance.json](../../examples/thesis/opening-report.exact.acceptance.json)。它把精确分页、目录、交叉引用、题注和图片锚点放在同一轮检查中。规则仍由调用方决定，`minPages`、题注前缀、是否要求目录以及图片类型都可以替换。
 
@@ -100,7 +105,7 @@ $request = @{ op = 'verse.acceptance'; args = ($rules | ConvertFrom-Json) } | Co
 $request | node apps/docx-agent/cli.mjs read $file - --full
 ```
 
-真实 Word 渲染使用 Microsoft Word COM。下面的脚本会打开输入副本、更新域和目录、重新分页、导出 PDF，再把段落、页码、域、目录项、题注、图片锚点和 PDF SHA-256 写入同一份验收结果。
+真实 Word 渲染使用 Microsoft Word COM。下面的脚本会打开输入副本、保留已保存的域和目录缓存、重新分页、导出 PDF，再把段落、页码、域、目录项、题注、图片锚点和 PDF SHA-256 写入同一份验收结果。
 
 ```powershell
 node examples/thesis/verify-opening-report.mjs `
@@ -249,9 +254,17 @@ $plan | ConvertTo-Json -Depth 12 | node $cli edit $file -
 
 确认预演后给 `$plan.output` 赋一个新文件名，再执行最后一行。输入文件版本采用 SHA-256，空白文档用 `new`。文件模式编辑副本，检查 `before`，依次执行 `steps`，在内存里和保存重开后分别执行 `after`。输出目录需要支持硬链接，目标文件已存在会返回 `EEXIST`。返回的 `version` 可用于继续修改已保存结果。
 
-- 文本重复时从 `verse.find` 选一条完整的 `anchor`。每步都会重新定位。旧版本、目标歧义、SDK 失败或验收证据不足都会阻止文件发布。
+- 文本重复时从 `verse.find` 选一条完整的 `anchor`。所有锚点必须来自同一输入版本；首次写入前逐个核实，拒绝歧义和会覆盖后续选区的替换。同段不重叠的 `replace` 按实际 UTF-16 长度更新后续偏移，保留步骤和回执顺序。后续步骤复查整段上下文、故事和范围，不能证明一致就停止。若要处理新插入的文本，请重新读取并另起计划。
 - 原生操作可直接使用 SDK 的 `args`。支持修订的操作可设置 `changeMode: "tracked"`。需要联动新建对象时，用 `bind` 将早先回执的字段填入本步或验收项的参数。[示例](examples/new.json) 中的 `2.table.nodeId` 对应第 3 步创建的表格。
-- `changes` 比较原文和重开版本，`saveDifferences` 比较保存前和重开后。摘要包含计数、正文块、顺序及文字范围或格式变化。对页眉、脚注、域、图片、表格边框等目标，在 `after` 中指定对应的原生读操作和期望值。需要通过项的实测值时加 `details: true`。
+- `changes` 比较原文和重开版本，`saveDifferences` 比较保存前和重开后。除计数、正文块、顺序、文字范围和格式外，`changedListItems`、`changedSections`、`changedParagraphFlow` 分别统计列表项、节、分页与保持段落选项的变化。分页选项不等于真实页数。对页眉、脚注、域、图片、表格边框等目标，在 `after` 中指定对应的原生读操作和期望值。需要通过项的实测值时加 `details: true`。
+
+### 共享修改的确认
+
+列表、节修复计划返回 `impact`。对自编或拼接的步骤，先用 `read` 调用 `verse.editImpact`，传入最终的 `args.steps`。逐项核对范围，授权覆盖所有可能的连带修改后，再把 `impact.confirmation`（独立读取为 `result.confirmation`）作为 `edit.confirmImpact` 传回。步骤、成员或依据变化须重新检查，确认不能代替版本号和 `after`。
+
+- `lists.setType` 转换整个序列。即使 `matched: 1`，也可能 `affected: 12`。只授权单项时不要确认整组；查看 `mergeGroups` 和 `possibleSplits` 判断邻组能否合并或编号重启是否拆组。列表计划检查项的顺序、文本、非目标层级和受保护序列的标记与路径，节边距和分栏计划检查未请求的属性及其他节。预演、写后、重开各按对应状态核对，越界报 `IMPACT_EXCEEDED`。
+- `styles.apply` 和 `styles.create` 涉及文档级定义，和局部 `styles.paragraph.setStyleRef` 不同。引用数只统计可见的正文段落引用及继承样式，不能排除字符链接及其他故事。SDK 2.26 中样式定义的 `fontSize: 38` 在 `resolvedRun.fontSize` 读作 19 磅。
+- 其他列表和节原生写操作或动态绑定按 `scope: document` 提示，清单是当前可观测范围，不承诺局部保护。须为允许变化和要保持不变的对象分别提供检查。协作修改可能已同步，失败按已应用前缀处理。
 
 ## 接入 MCP 和实时协作
 
@@ -266,7 +279,7 @@ const run = await bindDocument(client, doc);
 const { version, result } = await run('read', { op: 'verse.overview' });
 ```
 
-实时协作使用句柄的修订号。调用 `run('edit', plan)` 直接修改共享文档，保存由宿主处理。每步检查当前版本，遇到冲突时按 `details.applied` 和当前内容重新规划。已经同步到对端的步骤会保留。需要独立文件预演时使用 `runFile(source, 'edit', plan)`。
+实时协作使用句柄的修订号。调用 `run('edit', plan)` 直接修改共享文档，保存由宿主处理。每步检查当前版本；失败不自动回滚，已经同步的步骤会保留。用 `details.applied` 核对已确认的前缀，`details.lastVerifiedRevision` 仅表示最后确认的版本，不是重试令牌。重新读取当前内容和版本，仅为剩余修改重新定位、规划及验收，切勿替换版本号后重放整个请求。需要独立文件预演时使用 `runFile(source, 'edit', plan)`。
 
 ## 回归检查
 
@@ -276,3 +289,29 @@ pnpm --filter @verse/docx-agent test:corpus
 ```
 
 第一组覆盖验收判定、定位、格式、表格、交叉引用、修订、批注、文件发布、MCP 和实时协作。第二组遍历仓库中的 Word 兼容性样本，核对操作目录、格式证据、表格和引用，并逐份验证源文件哈希。
+
+### Word 和真实模板回归
+
+在安装了 Microsoft Word 的 Windows 主机上准备 `python-docx` 和 `Pillow`，然后在仓库根目录执行以下命令。脚本会生成 9 份合成测试稿。
+
+```powershell
+python -X utf8 -B apps/docx-agent/test/make-thesis-fixtures.py
+$env:VERSE_TEST_WORD = '1'
+pnpm --filter @verse/docx-agent test
+```
+
+如需同时验证杭州电子科技大学计算机类和管理类模板，把两份原件分别命名为 `hdu-computing.docx` 和 `hdu-management.docx`，在测试前将 `VERSE_TEMPLATE_DIR` 设为所在目录的绝对路径。测试在临时副本中编辑，重开后复查分节属性并核对原件哈希。
+
+## 论文验收与恢复
+
+按同一文档版本依次核验 `opening-report.acceptance.json` 的结构、`opening-report.fine.acceptance.json` 的格式和引用、`opening-report.exact.acceptance.json` 的 Word 页级证据。根据实际要求调整示例规则。盲审时用 `requiredText` 的 `scope: "document"` 检查身份信息，核对 `coverage.scanned` 和 `coverage.missing`。图片中的文字与嵌入文件需要另行检查。
+
+不同院系或交付阶段的规则可参考 [甲校盲审示例](../../examples/thesis/school-a.profile.json)和[乙校署名示例](../../examples/thesis/school-b.profile.json)。在 `sources` 中记录规范版本、条款和生效阶段。同一要求使用相同 ID，便于发现来源冲突。报告将必检项列入 `required`，建议项列入 `advisory`。缺少必检证据或来源冲突时，`acceptance.ok` 为 `false`，命令返回 2。
+
+```powershell
+node examples/thesis/verify-opening-report.mjs input.docx examples/thesis/school-a.profile.json profile.result.json
+```
+
+`read` 退出 0 表示调用成功。验收时查看 `result.ok`、`failed` 和 `unknown`。可用 `path: "results.0.evidence"` 定位单项证据，或在 CLI 请求后加 `--full`。MCP 大结果从 `chunk: {offset: 0, version}` 开始读取，后续请求保留 `digest`，将 `nextOffset` 传给 `offset`。依次拼接 `text` 再解析 JSON。版本或摘要改变时从头读取。
+
+专项修复计划把 `steps` 传给 `edit`，每批最多 100 步。段落修复在同一版本内用 `next` 浏览，每批写后从偏移 0 重算，将上一批的 `signature` 传给 `previousSignature`。遇到 `NO_PROGRESS` 时停止并检查回读结果。核对目标、相邻段落、分节、列表和 `saveDifferences`。图片说明优先采用调用方提供的描述，题注需核对完整题名、编号及 SEQ 域。协作发生冲突时，核对已同步步骤后仅重建剩余操作，由宿主导出同修订的隔离副本进行文件和页级终检。
