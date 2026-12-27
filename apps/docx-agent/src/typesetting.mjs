@@ -143,26 +143,42 @@ export function checkTypography(rule, pkg) {
 export function checkEquations(rule, pkg) {
   if (!pkg || pkg.missing.length) return result(rule, []);
   const body = child(pkg.parts.get('word/document.xml'), 'body');
-  const paragraphs = descendants(body, 'p');
-  const equations = [];
-  for (const [index, paragraph] of paragraphs.entries()) {
-    const math = [...descendants(paragraph, 'oMathPara'), ...children(paragraph, 'oMath')];
-    if (math.length) equations.push({ index, mathCount: math.length, text: text(paragraph), alignment: value(child(paragraph, 'pPr'), 'jc') });
-  }
+  if (!body) return result(rule, []);
   const { min, max, requireNumbered, numberPattern, alignment } = rule.args;
-  const pattern = new RegExp(numberPattern ?? '[（(]\\s*\\d+(?:[-.]\\d+)*\\s*[）)]', 'u');
-  const rows = equations.map((equation) => {
-    const labelParagraph = paragraphs[equation.index + 1];
-    const labelText = labelParagraph && ![...descendants(labelParagraph, 'oMathPara'), ...children(labelParagraph, 'oMath')].length
-      ? text(labelParagraph) : '';
-    const label = pattern.exec(equation.text) ?? pattern.exec(labelText);
-    const missing = [];
-    const different = [];
-    if (requireNumbered && !label) different.push('number');
-    if (alignment !== undefined && equation.alignment !== alignment) different.push('alignment');
-    return { id: equation.index, actual: equation, missing, different, ...(label && { number: label[0] }) };
-  });
-  const count = equations.length;
+  const pattern = new RegExp(numberPattern ?? '^(?:[(]\\s*\\d+(?:[-.]\\d+)*\\s*[)]|（\\s*\\d+(?:[-.]\\d+)*\\s*）)$', 'u');
+  const rows = [];
+  let paragraphIndex = 0;
+  const isParagraph = (node) => node?.name?.split(':').at(-1) === 'p';
+  function scan(container) {
+    const siblings = children(container);
+    for (const [i, paragraph] of siblings.entries()) {
+      if (!isParagraph(paragraph)) {
+        scan(paragraph);
+        continue;
+      }
+      const index = paragraphIndex++;
+      const objects = descendants(paragraph, 'oMath');
+      if (!objects.length) continue;
+      // 编号必须来自普通文本，排除公式内部的 (1) 等因子及下一单元格的数字。
+      const same = children(paragraph, 'r').map(text).join('').trim();
+      const next = siblings[i + 1];
+      const adjacent = isParagraph(next) && !descendants(next, 'oMath').length ? text(next).trim() : '';
+      const label = pattern.exec(same)?.[0] || pattern.exec(adjacent)?.[0];
+      const actual = { index, mathCount: objects.length, text: text(paragraph), alignment: value(child(paragraph, 'pPr'), 'jc') };
+      for (const [ordinal, object] of objects.entries()) {
+        const mathText = text(object);
+        const missing = mathText.trim() ? [] : ['mathText'];
+        const different = [];
+        if (requireNumbered && !label) different.push('number');
+        else if (requireNumbered && objects.length > 1) missing.push('number');
+        if (alignment !== undefined && actual.alignment !== alignment) different.push('alignment');
+        const id = objects.length === 1 ? index : index + ':' + ordinal;
+        rows.push({ id, actual: { ...actual, mathText }, missing, different, ...(label && objects.length === 1 && { number: label }) });
+      }
+    }
+  }
+  scan(body);
+  const count = rows.length;
   if (count < (min ?? 0) || (max !== undefined && count > max))
     rows.push({ id: 'count', actual: count, expected: { min, max }, missing: [], different: ['count'] });
   if (!rows.length && (requireNumbered || alignment !== undefined))

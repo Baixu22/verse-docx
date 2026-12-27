@@ -33,7 +33,9 @@ test('catalog follows current document capabilities, distinguishes modes and hid
   const caps = await doc.capabilities.get({});
   const { result } = await run('catalog');
   const native = Object.values(caps.operations).filter((o) => o.available).length;
-  assert.equal(result.total - result.groups.verse.read, native);
+  const { result: extensions } = await run('catalog', { search: 'verse.', mode: 'write' });
+  assert.equal(result.groups.verse.write, extensions.total);
+  assert.equal(result.total - result.groups.verse.read - result.groups.verse.write, native);
   const {
     result: { items },
   } = await run('catalog', { search: 'tables.setCellText', mode: 'write' });

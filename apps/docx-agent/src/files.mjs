@@ -9,6 +9,7 @@ import { inlineEvidence } from './views.mjs';
 import { collectBlocks } from './inventory.mjs';
 import { listRows, paragraphFlow, sectionId, sectionRows } from './impact.mjs';
 import { fingerprint } from './render-scope.mjs';
+import { refreshToc } from './toc-refresh.mjs';
 
 async function withDoc(client, file, fn, context) {
   const doc = await client.open(file ? { doc: file } : {});
@@ -77,12 +78,23 @@ async function editFile(client, source, input, dir) {
   const copy = source && join(dir, 'source.docx');
   if (source) await copyFile(source, copy);
   if ((await fingerprint(copy)) !== input.version) fail('STALE_SOURCE', 'Inspect the current file before editing.');
+  const finalizeOnly = !input.steps && !input.plan;
+  if (finalizeOnly && !copy) fail('RENDER_SOURCE_MISSING', 'TOC finalization requires an existing DOCX.');
   const candidate = join(dir, 'candidate.docx');
   let verifyImpact;
   const { applied, initial, modified, after, plan } = await withDoc(client, copy, async (doc, run) => {
     const initial = await snapshot(doc);
+    if (finalizeOnly) {
+      if (input.before) {
+        const { result: checks } = await run('audit', { checks: input.before });
+        if (!checks.ok) fail('PRECONDITION_FAILED', 'The source does not match the requested conditions.', checks);
+      }
+      // 原样复制文档包，避免非目录部分被 SDK 重新序列化。
+      await copyFile(copy, candidate);
+      return { applied: [], initial, modified: initial, after: input.after };
+    }
     const { revision } = await doc.info();
-    const { applied, after, plan } = await run('edit', { ...input, version: String(revision), output: undefined });
+    const { applied, after, plan } = await run('edit', { ...input, finalize: undefined, version: String(revision), output: undefined });
     const modified = await snapshot(doc);
     const saved = await doc.save({ out: candidate });
     if (!saved.saved) fail('SAVE_FAILED', 'SDK did not confirm the save.');
@@ -93,7 +105,10 @@ async function editFile(client, source, input, dir) {
     onImpact: (verify) => { verifyImpact = verify; },
   });
 
+  const finalization = input.finalize && { tocPageNumbers: await refreshToc(candidate) };
   const version = await fingerprint(candidate);
+  if (finalization && finalization.tocPageNumbers.sourceSha256 !== version)
+    fail('STALE_CANDIDATE', 'The candidate changed after finalization.');
   const { checks, final, impact } = await withDoc(client, candidate, async (doc, run) => {
     const { result: checks } = await run('audit', { checks: after, details: input.details });
     if (!checks.ok) fail('REOPEN_FAILED', 'Saved document failed verification.', checks);
@@ -109,6 +124,7 @@ async function editFile(client, source, input, dir) {
     applied,
     ...(plan && { plan }),
     ...(impact && { impact }),
+    ...(finalization && { finalization }),
     checks,
     changes: differences(initial, final),
     saveDifferences: differences(modified, final),

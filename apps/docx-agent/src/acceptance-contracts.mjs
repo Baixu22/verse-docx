@@ -85,6 +85,10 @@ export const ruleArgs = {
     regions: many(z.enum(['body', 'headers', 'footers', 'notes', 'comments', 'properties', 'otherXml'])).optional(),
   }).refine((v) => !v.regions || v.scope === 'document', 'Regions require document scope.')
     .refine(oneOf('patterns', 'items'), 'Supply patterns or items, not both.'),
+  blindReview: z.strictObject({
+    identities: many(z.string().trim().min(1)).describe('Known literal identity markers, such as names, IDs and emails.'),
+    placeholderPatterns: many(regex).optional().describe('Extra draft markers to exclude, expressed as Unicode regular expressions.'),
+  }),
   outline: z.strictObject({
     items: headings.optional(), required: headings.optional(), exactOrder: flag,
     order: z.enum(['any', 'subsequence', 'exact']).optional().describe('Exact requires the entire outline, including duplicates.'),
@@ -108,6 +112,12 @@ export const ruleArgs = {
     pageCount: positive.optional(), minPages: index.optional(), maxPages: positive.optional(),
     requireMappedBlocks: flag, pageOf: many(pageTarget).optional(),
   }).refine((v) => within(v.minPages, v.maxPages, v.pageCount), 'Invalid page range.'),
+  paginationLayout: z.strictObject({
+    tables: many(z.strictObject({ tableOrdinal: index, spansPages: flag, repeatHeaderWhenSplit: flag })
+      .refine((r) => r.spansPages !== undefined || r.repeatHeaderWhenSplit === true, 'Specify a table constraint.')).optional(),
+    sections: many(z.strictObject({ sectionIndex: index, startPage: positive.optional(), endPage: positive.optional() })
+      .refine((r) => (r.startPage !== undefined || r.endPage !== undefined) && within(r.startPage, r.endPage), 'Specify a valid section page constraint.')).optional(),
+  }).refine((r) => r.tables || r.sections, 'Specify tables or sections.'),
   toc: z.strictObject({
     required: flag, minEntries: index.optional(), verifyPageTargets: flag,
     entries: shorthand(z.strictObject({ text, page: positive.optional() })).optional(),
@@ -143,9 +153,16 @@ export const ruleArgs = {
   citationCoverage: z.strictObject({
     heading: text.optional(), targetPattern: regex.optional(), bibliographyPattern: regex.optional(), requireAllReferenced: flag,
     style: z.enum(['numeric', 'authorYear']).optional(),
+    sourceEntries: many(z.strictObject({
+      key: z.union([positive, z.string().trim().min(1)]), text: z.string().trim().min(1),
+    })).optional().describe('Complete expected bibliography. Numeric key and text without [n], or surname|year and full author-year entry. Compares whitespace-normalized text, not authenticity.'),
     authorYearCitationPattern: regex.optional().describe('Author-year mode. Capture surname in group 1 and year in group 2.'),
     authorYearEntryPattern: regex.optional().describe('Author-year mode. Capture first-author surname in group 1 and year in group 2.'),
-  }),
+  }).refine(({ sourceEntries = [], style }) => {
+    const keys = sourceEntries.map(({ key }) => typeof key === 'string' ? key.toLowerCase() : key);
+    return new Set(keys).size === keys.length && keys.every((key) => style === 'authorYear'
+      ? typeof key === 'string' && /^[^|]+\|[^|]+$/u.test(key) : typeof key === 'number');
+  }, 'Provide unique source keys matching the selected style.'),
   listIntegrity: z.strictObject({
     listId: text.optional(), ...list, minItems: index.optional(), maxItems: index.optional(), requireContiguousLevels: flag,
     items: shorthand(z.strictObject({ text: text.optional(), regex: flag, ...list, marker: text.optional() })

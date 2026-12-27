@@ -46,6 +46,21 @@ test('stdio MCP exposes four tools, previews without a file and reads a verified
     const saved = await invoke('edit', { ...args, output: 'accepted.docx' });
     assert.equal(saved.status, 'saved');
     assert.equal((await invoke('audit', { from: saved.output, checks: args.after })).result.ok, true);
+    assert.equal((await invoke('catalog', { op: 'verse.insertEquation' })).result.mode, 'write');
+    const profile = { op: 'verse.submissionCheck', args: {
+      school: '示例', program: '示例', stage: '终稿', stages: [{ stage: '终稿', requiredRules: ['eq'] }],
+      sources: [{ source: '示例', edition: '1', clause: '1', stages: ['终稿'], rules: [
+        { id: 'eq', kind: 'equations', args: { min: 1, requireNumbered: true } },
+      ] }],
+    } };
+    const formula = { from: saved.output, version: saved.version, output: 'formula.docx',
+      steps: [{ op: 'verse.insertEquation', args: { latex: 'a^2' } }], after: [{ ...profile, path: 'ok', expect: true }] };
+    assert.equal((await invoke('edit', formula, true)).code, 'REOPEN_FAILED');
+    assert.ok(!(await readdir(folder)).includes(formula.output));
+    formula.steps[0].args.number = '1';
+    const numbered = await invoke('edit', formula);
+    assert.equal((await invoke('read', { from: numbered.output, ...profile })).result.ok, true);
+    assert.equal((await invoke('edit', formula, true)).code, 'EEXIST');
     assert.equal((await invoke('read', { from: 'unknown.docx', op: 'info' }, true)).code, 'UNKNOWN_SOURCE');
   } finally {
     await client.close();

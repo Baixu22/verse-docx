@@ -27,6 +27,28 @@ node $cli catalog $file
 
 每条命令只输出一份 JSON 结果。也可用 `pnpm docx` 代替 `node apps/docx-agent/cli.mjs`。请求可以用 JSON 参数、`@文件路径` 或标准输入 `-` 传入。Windows PowerShell 5.1 写入非 ASCII 内容时，建议使用 UTF-8 请求文件。退出码 0 为执行成功，1 为请求或编辑失败，2 为独立验收存在失败或证据不足。
 
+## 从空白起稿到交付副本
+
+在仓库根目录运行。样例全部为虚构材料，展示操作流程，不代表学校标准。第一条只预演建稿和重开检查；第二条还需要 Windows 桌面版 Word，会精确分页并把通过自动检查的副本保存到未占用的新路径。
+
+```powershell
+node apps/docx-agent/examples/build-thesis.mjs
+node apps/docx-agent/examples/build-thesis.mjs '组合稿.docx'
+node apps/docx-agent/cli.mjs read '组合稿.docx' '@apps/docx-agent/examples/submission.json' --full
+```
+
+1. 按[建稿请求](examples/thesis-plan.json)提供题名、摘要、关键词和从一级开始的章节。图用内联数据和替代文字，表逐行等宽；每段单独一块。目录、文献和后置章节按需提供。空值、未填占位、跳级和超过 100 步的计划会报错。长稿先建完整骨架，后续按版本分批追加。
+2. 用 `verse.thesisPlan` 或 Node 的 `compileThesisPlan(args)` 生成 `before/steps/after/savedAfter`。计划不是写入；保留空白前置条件，已有稿用专项修复。文件编辑带读取的版本（新建为 `new`），将 `savedAfter` 追加到 `after`，示例见[构建脚本](examples/build-thesis.mjs)。不传 `output` 只预演；发布前重开、核对版本与后置条件，失败不覆盖原件或已有输出。
+3. 实时协作在绑定句柄执行同一组 `before/steps/after`。先核实双方修订和内容，再由宿主导出该修订；以导出件的文件哈希重新读取和核验 `after + savedAfter`。对 SDK 不能直接建立复合目录的上下文，`verse.insertToc` 在首节标题前写入可见的 Word 简单目录域。该域的标题缓存不是页码证据；在导出件上用 `verse.tocRepairPlan` 的 `mode: "all"` 步骤重建链接，再终检。副本终检不会替换共享文档。
+4. 给文件 `edit` 传 `finalize: {tocPageNumbers: true}`。已有完整目录只修页码时可省略 `steps`，但仍须给出 `version` 和 `after`。程序只改目录结果内的 PAGEREF 页码缓存，最多排版三轮，复验目标标题、实际页码和文件指纹。Word 不可用、目标不唯一、域不支持或不收敛时不发布。核对 `finalization.tocPageNumbers` 的 `passes/updated/entryCount/pdf` 和最终版本。
+
+### 公式、引文与送审判断
+
+- 在 `steps` 用 `{"op":"verse.insertEquation","args":{"latex":"x_i^2","number":"1-1"}}` 插入可编辑公式。独立段默认居中，可指定 `target/placement`；行内改传 `inline:{blockId,offset}`，不带编号或对齐。支持分式、根式、上下标和部分符号，或单个受限 `m:oMath`；不接受任意 TeX、文档片段或延迟绑定。编号是静态文本，不自动重排。重开用 `equations` 核验。
+- `citationCoverage` 检查数字区间、重复、未列和未引等问题；可传 `sourceEntries` 逐条核对给定书目，不能证明文献真实或引述准确。
+- `paginationLayout` 检查实际跨页和分节起止页；`repeatHeaderWhenSplit` 交叉核对 Word 与文档包的表头配置，不能证明每页视觉效果。续表题名、图片文字和附件需人工复核。
+- 按[阶段清单](examples/submission.json)替换规范与材料。用 `verse.submissionCheck` 区分 `requiredRules`、建议项与 `manualChecks`。阶段遗漏、必检缺失、来源冲突、必检失败或未知均不能通过自动检查。盲审用 `blindReview.identities` 提供已知身份线索并检查占位和扫描缺口。示例署名稿的 `automatedOk: true` 只表示自动检查通过；仍有人工项时 `ok: false`，不能据此宣称已可提交。
+
 ## Agent 的四个入口
 
 | CLI | MCP | 建议调用时机 |
@@ -282,6 +304,8 @@ const { version, result } = await run('read', { op: 'verse.overview' });
 实时协作使用句柄的修订号。调用 `run('edit', plan)` 直接修改共享文档，保存由宿主处理。每步检查当前版本；失败不自动回滚，已经同步的步骤会保留。用 `details.applied` 核对已确认的前缀，`details.lastVerifiedRevision` 仅表示最后确认的版本，不是重试令牌。重新读取当前内容和版本，仅为剩余修改重新定位、规划及验收，切勿替换版本号后重放整个请求。需要独立文件预演时使用 `runFile(source, 'edit', plan)`。
 
 ## 回归检查
+
+本次[验收记录](THESIS-VALIDATION.md)列出组合稿、协作导出、旧稿、长稿和语料结果，以及仍需人工核对的项目。
 
 ```powershell
 pnpm test:docx-agent

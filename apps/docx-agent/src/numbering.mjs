@@ -73,83 +73,128 @@ export function checkCaptions(rule, rows, render, images) {
 
 function citationNumbers(text) {
   const values = [];
-  for (const part of text.split(/[,，、]/u)) {
-    const match = /^\s*(\d+)(?:\s*[-–]\s*(\d+))?\s*$/u.exec(part);
+  for (const part of text.split(/[,，、;；]/u)) {
+    const match = /^\s*(\d+)(?:\s*[-–—]\s*(\d+))?\s*$/u.exec(part);
     if (!match) return;
     const start = Number(match[1]), end = Number(match[2] ?? match[1]);
-    if (!start || !Number.isSafeInteger(end) || start > end || end - start > 1000) return;
+    if (!start || !Number.isSafeInteger(end) || start > end || values.length + end - start > 1000) return;
     for (let i = start; i <= end; i++) values.push(i);
   }
   return values;
 }
 
+const compact = (text) => text.trim().replace(/\s+/gu, ' ');
+const citationKey = (match) => match?.[1]?.trim() && match[2]?.trim()
+  ? compact(match[1]).toLowerCase() + '|' + match[2].trim().toLowerCase() : undefined;
+
+function compareSources(expected, entries, complete) {
+  if (!expected) return;
+  if (!complete) return { status: 'unknown', reason: 'Cannot identify every bibliography entry.' };
+  const wanted = new Map(expected.map(({ key, text }) => [typeof key === 'string' ? key.toLowerCase() : key, compact(text)]));
+  const found = new Set(), mismatches = [];
+  for (const { key, text, nodeId } of entries) {
+    found.add(key);
+    if (!wanted.has(key)) mismatches.push({ key, nodeId, reason: 'unexpected' });
+    else if (compact(text) !== wanted.get(key)) mismatches.push({ key, nodeId, reason: 'text' });
+  }
+  for (const key of wanted.keys()) if (!found.has(key)) mismatches.push({ key, reason: 'absent' });
+  return { status: mismatches.length ? 'failed' : 'passed', mismatches, expectedCount: wanted.size };
+}
+
 export function checkCitations(rule, fields, blocks) {
   const { args } = rule;
+  const { body, bibliography, divided } = regions(blocks, args.heading);
+  const citations = [], references = [], entries = [], unparsed = [];
+  const gaps = new Set();
+  function gap(list, id) {
+    unparsed.push(id);
+    gaps.add(list);
+  }
+  const native = fields.filter((f) => ['CITATION', 'BIBLIOGRAPHY'].includes(f.fieldType));
+  let mode, patterns;
   if (args.style === 'authorYear') {
-    const { body, bibliography, divided } = regions(blocks, args.heading);
-    const citationPattern = new RegExp(args.authorYearCitationPattern ??
-      '\\(([\\p{L}][\\p{L}\\p{M}\\x27’ -]*?),\\s*((?:19|20)\\d{2}[a-z]?)\\)', 'giu');
-    const entryPattern = new RegExp(args.authorYearEntryPattern ??
-      '^\\s*([\\p{L}][\\p{L}\\p{M}\\x27’ -]*?)(?:,\\s*[^()]*)?\\s*\\(((?:19|20)\\d{2}[a-z]?)\\)', 'iu');
-    const citations = [], references = [], unparsed = [];
-    const key = (author, year) => author.trim().replace(/\s+/gu, ' ').toLocaleLowerCase() + '|' + year.toLowerCase();
+    mode = 'authorYear';
+    const citation = args.authorYearCitationPattern && new RegExp(args.authorYearCitationPattern, 'giu');
+    const entry = new RegExp(args.authorYearEntryPattern ??
+      '^\\s*([\\p{L}][\\p{L}\\p{M}\\x27’ -]*?)(?:[,，]\\s*[^()（）]*)?\\s*[(（]((?:19|20)\\d{2}[a-z]?)[)）]', 'iu');
+    patterns = { citation: args.authorYearCitationPattern ?? 'surname, year in parentheses',
+      entry: args.authorYearEntryPattern ?? 'first-author surname and year in parentheses' };
     if (divided) {
-      for (const block of body) for (const match of block.text.matchAll(citationPattern))
-        citations.push(key(match[1], match[2]));
-      for (const block of bibliography) {
-        if (!block.text.trim()) continue;
-        const match = entryPattern.exec(block.text);
-        if (match) references.push(key(match[1], match[2]));
-        else unparsed.push(block.nodeId);
+      for (const { text, nodeId } of body) {
+        const record = (match) => {
+          const key = citationKey(match);
+          if (key) citations.push(key);
+          else gap(citations, nodeId);
+        };
+        if (citation) {
+          for (const m of text.matchAll(citation)) record(m);
+        } else {
+          for (const [, group] of text.matchAll(/[(（]([^()（）]*)[)）]/gu)) {
+            if (!/[,，].*\d{4}/u.test(group)) continue;
+            for (const part of group.split(/[;；]/u))
+              record(/^([\p{L}][\p{L}\p{M}'’ -]*?)[,，]\s*((?:19|20)\d{2}[a-z]?)$/iu.exec(part.trim()));
+          }
+        }
+      }
+      for (const { text, nodeId } of bibliography) {
+        if (!text.trim()) continue;
+        const key = citationKey(entry.exec(text));
+        if (!key) gap(references, nodeId);
+        else {
+          references.push(key);
+          entries.push({ key, text, nodeId });
+        }
       }
     }
-    const cited = [...new Set(citations)], listed = [...new Set(references)];
-    const missingReferences = cited.filter((value) => !listed.includes(value));
-    const uncitedReferences = listed.filter((value) => !cited.includes(value));
-    const incomplete = !divided || !listed.length || !citations.length || unparsed.length > 0;
-    const failed = missingReferences.length > 0 ||
-      (args.requireAllReferenced !== false && uncitedReferences.length > 0);
-    return acceptanceResult(rule, failed ? 'failed' : incomplete ? 'unknown' : 'passed',
-      'Compared author-year citations and bibliography entries.', {
-        mode: 'authorYear', citationCount: citations.length, bibliographyCount: references.length,
-        cited, listed, missingReferences, uncitedReferences, unparsed,
-        patterns: {
-          citation: args.authorYearCitationPattern ?? 'surname, year in parentheses',
-          entry: args.authorYearEntryPattern ?? 'first-author surname and year in parentheses',
-        },
-      });
+  } else {
+    const target = new RegExp(args.targetPattern ?? '^_RefCit\\d+$', 'iu');
+    const seq = new RegExp(args.bibliographyPattern ?? '^SEQ\\s+Ref\\b', 'iu');
+    const add = (list, text, id) => {
+      const parsed = citationNumbers(text);
+      if (parsed && (list !== references || parsed.length === 1)) list.push(...parsed);
+      else gap(list, id);
+    };
+    for (const f of fields) {
+      const list = f.fieldType === 'REF' && target.test(f.target) ? citations : seq.test(f.instruction.trim()) ? references : undefined;
+      if (!list) continue;
+      if (!f.complete) gap(list, f.id);
+      else add(list, /^\[(.*)\]$/u.exec(f.cached)?.[1] ?? f.cached ?? '', f.id);
+    }
+    mode = citations.length || references.length || unparsed.length ? 'fields' : native.length ? 'native' : 'text';
+    if (mode === 'text' && divided) {
+      for (const { text, nodeId } of body) {
+        const normalized = text.replaceAll('［', '[').replaceAll('］', ']').replace(/\]\s*[-–—]\s*\[/gu, '-');
+        for (const m of normalized.matchAll(/\[([^\]]*)\]/gu)) add(citations, m[1], nodeId);
+        if (/\[\s*\d[^\]]*$/u.test(normalized)) gap(citations, nodeId);
+      }
+      for (const { text, nodeId } of bibliography) {
+        if (!text.trim()) continue;
+        const match = /^\s*[\[［]\s*(\d+)\s*[\]］]\s*(.*)$/su.exec(text);
+        if (!match || !match[2].trim()) gap(references, nodeId);
+        else {
+          add(references, match[1], nodeId);
+          entries.push({ key: Number(match[1]), text: match[2], nodeId });
+        }
+      }
+    }
   }
-  const target = new RegExp(args.targetPattern ?? '^_RefCit\\d+$', 'iu');
-  const seq = new RegExp(args.bibliographyPattern ?? '^SEQ\\s+Ref\\b', 'iu');
-  const citations = [], references = [], unparsed = [];
-  const gaps = new Set();
-  const add = (list, text, id) => {
-    const parsed = citationNumbers(text);
-    if (parsed && (list !== references || parsed.length === 1)) list.push(...parsed);
-    else { unparsed.push(id); gaps.add(list); }
-  };
-  const native = fields.filter((f) => ['CITATION', 'BIBLIOGRAPHY'].includes(f.fieldType));
-  for (const f of fields) {
-    const list = f.fieldType === 'REF' && target.test(f.target) ? citations : seq.test(f.instruction.trim()) ? references : undefined;
-    if (!list) continue;
-    if (!f.complete) { unparsed.push(f.id); gaps.add(list); }
-    else add(list, /^\[(.*)\]$/u.exec(f.cached)?.[1] ?? f.cached, f.id);
+  const citedKeys = new Set(citations), listedKeys = new Set(), duplicates = new Set();
+  for (const key of references) {
+    if (listedKeys.has(key)) duplicates.add(key);
+    listedKeys.add(key);
   }
-  const mode = citations.length || references.length || unparsed.length ? 'fields' : native.length ? 'native' : 'text';
-  const { body, bibliography, divided } = regions(blocks, args.heading);
-  if (mode === 'text' && divided) {
-    for (const b of body) for (const m of b.text.matchAll(/\[([^\]]*)\]/gu)) add(citations, m[1], b.nodeId);
-    for (const b of bibliography) if (b.text.trim()) add(references, /^\s*\[([^\]]+)\]/u.exec(b.text)?.[1] ?? '', b.nodeId);
-  }
-  const cited = [...new Set(citations)], listed = [...new Set(references)];
-  const missingReferences = cited.filter((v) => !listed.includes(v));
-  const uncitedReferences = listed.filter((v) => !cited.includes(v));
-  const incomplete = unparsed.length || native.length || (!listed.length && !cited.length);
-  const failed = listed.length !== references.length || (!native.length && (
+  const cited = [...citedKeys], listed = [...listedKeys];
+  const missingReferences = cited.filter((v) => !listedKeys.has(v));
+  const uncitedReferences = listed.filter((v) => !citedKeys.has(v));
+  const sources = compareSources(args.sourceEntries, entries,
+    divided && !gaps.has(references) && (mode === 'text' || mode === 'authorYear'));
+  const incomplete = unparsed.length || native.length || !listed.length || !cited.length || sources?.status === 'unknown';
+  const failed = duplicates.size || sources?.status === 'failed' || (!native.length && (
     (missingReferences.length && !gaps.has(references)) ||
     (args.requireAllReferenced !== false && uncitedReferences.length && !gaps.has(citations))));
   return acceptanceResult(rule, failed ? 'failed' : incomplete ? 'unknown' : 'passed', 'Compared citations and bibliography entries.', {
     mode, citationCount: citations.length, bibliographyCount: references.length, cited, listed, missingReferences, uncitedReferences,
-    unparsed, nativeFields: native.map((f) => f.id),
+    duplicateReferences: [...duplicates], unparsed, nativeFields: native.map((f) => f.id),
+    ...(patterns && { patterns }), ...(sources && { sources }),
   });
 }

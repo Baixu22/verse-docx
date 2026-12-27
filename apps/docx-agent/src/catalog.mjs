@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { ruleArgs, ruleIndex } from './acceptance-contracts.mjs';
 import { fail, page, views } from './contracts.mjs';
+import { equationArgs, insertEquation } from './equation.mjs';
+import { tocArgs, insertToc } from './thesis-plan.mjs';
 
 // File and session ownership stays with the host. Revision is captured on the bound handle.
 const reserved = new Set(['doc', 'out', 'force', 'sessionId', 'expectedRevision', 'valueFile', 'dryRun']);
@@ -34,6 +36,20 @@ export async function createCatalog(client, doc) {
     });
   }
 
+  if (entries.get('insert')?.mode === 'write') {
+    entries.set('verse.insertEquation', {
+      name: 'verse.insertEquation', mode: 'write', schema: equationArgs,
+      description: 'Insert editable Word math from LaTeX or restricted OMML. Direct mode; inline position or a separate paragraph (default: append). Supply arguments without anchor or bind.',
+      invoke: (args) => insertEquation(doc, args),
+    });
+  }
+
+  entries.set('verse.insertToc', {
+    name: 'verse.insertToc', mode: 'write', schema: tocArgs,
+    description: '在指定标题前插入 Word 目录域。导出后用 toc.update 重建简单域的页码链接，再精确复查。',
+    invoke: (args) => insertToc(doc, args),
+  });
+
   function lookup(name, mode) {
     const op = entries.get(name);
     if (!op) fail('UNKNOWN_OPERATION', 'Use catalog to find an available operation: ' + name);
@@ -61,7 +77,10 @@ export async function createCatalog(client, doc) {
           if (!own(ruleArgs, kind)) fail('UNKNOWN_PARAMETER', param);
           return { ...result, kind, parameters: z.toJSONSchema(ruleArgs[kind], { io: 'input' }) };
         }
-        const schema = name === 'verse.acceptance' ? op.schema.extend({ rules: ruleIndex }) : op.schema;
+        const schema = name === 'verse.acceptance' ? op.schema.extend({ rules: ruleIndex })
+          : name === 'verse.submissionCheck' ? op.schema.extend({
+            sources: z.array(op.schema.shape.sources.element.extend({ rules: ruleIndex })).min(1),
+          }) : op.schema;
         const { properties, required } = z.toJSONSchema(schema, { io: 'input' });
         if (param && !own(properties, param)) fail('UNKNOWN_PARAMETER', param);
         return { ...result, parameters: param ? properties[param] : properties, required };

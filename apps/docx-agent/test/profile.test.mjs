@@ -34,3 +34,19 @@ test('a warning stays advisory; an unresolved template conflict blocks release w
   assert.deepEqual(disputed.conflicts[0].choices.map((c) => c.origin.source), ['书面规范', '专业模板']);
   assert.equal((await verifyProfile(run, { ...p, stage: 'other' })).ok, false);
 });
+
+test('stage declarations block absent or advisory required rules, and manual checks remain pending', async () => {
+  const p = await example('a');
+  const run = async (_, { args }) => ({ version: 'v', result: { results: args.rules.map((r) => ({ ...r, status: 'passed' })) } });
+  const [required] = compileProfile(p).rules;
+  const warning = compileProfile(p).rules.find((r) => r.severity === 'warning');
+  const stage = { stage: p.stage, requiredRules: [required.id, warning.id, 'absent'], manualChecks: ['确认校方表单'] };
+  let result = await verifyProfile(run, { ...p, stages: [stage] });
+  assert.deepEqual(result.missingRules, [warning.id, 'absent']);
+  assert.equal(result.automatedOk, false);
+  assert.equal(result.unresolved, 'INCOMPLETE_PROFILE');
+  result = await verifyProfile(run, { ...p, stages: [{ ...stage, requiredRules: [required.id] }] });
+  assert.equal(result.automatedOk, true);
+  assert.equal(result.ok, false);
+  assert.equal(result.unresolved, 'MANUAL_REVIEW_REQUIRED');
+});

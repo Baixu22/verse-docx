@@ -3,10 +3,42 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runFile } from '../src/index.mjs';
 import { checkCaptions, checkCitations, checkNumbering } from '../src/numbering.mjs';
+import { ruleArgs } from '../src/acceptance-contracts.mjs';
 
 const rows = (...texts) => texts.map((text, nodeId) => ({ text, nodeId }));
 const captions = { kind: 'captions', id: 'fig', args: { exact: false, items: [{ prefix: '图', contiguous: true }] } };
 const citations = { kind: 'citationCoverage', id: 'refs', args: {} };
+
+test('numeric coverage compares an entire caller-supplied bibliography and reports bad ranges and duplicates', () => {
+  const sourceEntries = [{ key: 1, text: '甲 2023' }, { key: 2, text: '乙' }, { key: 3, text: '丙' }];
+  const scan = (body, ...entries) => checkCitations({ ...citations, args: { sourceEntries } }, [],
+    rows(body, '参考文献', ...entries));
+  const good = ['[1] 甲   2023', '[2] 乙', '［3］丙'];
+  assert.equal(scan('参见［1］–［3］、[1]', ...good).status, 'passed');
+  const wrong = scan('文献[99]', ...good);
+  assert.equal(wrong.status, 'failed');
+  assert.deepEqual(wrong.evidence.missingReferences, [99]);
+  assert.deepEqual(wrong.evidence.uncitedReferences, [1, 2, 3]);
+  assert.deepEqual(scan('[1-3]', ...good, '[1] 甲 2023').evidence.duplicateReferences, [1]);
+  for (const bad of ['[3-1]', '[1-9999999]', '[2', '[1,a]']) assert.equal(scan('[1-3]' + bad, ...good).status, 'unknown');
+  const changed = scan('[1-3]', '[1] 错作者', ...good.slice(1));
+  assert.equal(changed.status, 'failed');
+  assert.deepEqual(changed.evidence.sources.mismatches, [{ key: 1, nodeId: 2, reason: 'text' }]);
+  assert.equal(scan('[1-2]', ...good.slice(0, 2)).evidence.sources.mismatches[0].reason, 'absent');
+  assert.equal(scan('[1-3]', ...good, '无法识别').status, 'unknown');
+  for (const key of [0, 'alpha|2020', 1]) assert.throws(() => ruleArgs.citationCoverage.parse({
+    sourceEntries: [...sourceEntries, { key, text: '甲' }],
+  }));
+});
+
+test('grouped author-year keys must be unambiguous and match the supplied entries', () => {
+  const sourceEntries = [{ key: 'Alpha|2020', text: 'Alpha (2020) One' }, { key: '王|2021a', text: '王（2021a）二' }];
+  const args = ruleArgs.citationCoverage.parse({ style: 'authorYear', sourceEntries });
+  const blocks = rows('（Alpha, 2020；王，2021a）', '参考文献', ...sourceEntries.map((s) => s.text));
+  assert.equal(checkCitations({ ...citations, args }, [], blocks).status, 'passed');
+  assert.equal(checkCitations({ ...citations, args }, [], [...blocks, blocks[2]]).status, 'failed');
+  assert.equal(checkCitations({ ...citations, args: { ...args, authorYearCitationPattern: 'Alpha' } }, [], blocks).status, 'unknown');
+});
 
 test('caption gaps cannot be filled by mentions or references to another chapter', () => {
   const scan = (...texts) => checkCaptions(captions, rows(...texts));

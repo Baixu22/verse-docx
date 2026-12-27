@@ -53,8 +53,8 @@ try {
               if (result.mode === 'write') writeOps++;
               else readOps++;
             }
-            assert.equal(readOps + writeOps + groups.verse.read, total);
-            summary.catalog = { readOps, writeOps, views: groups.verse.read };
+            assert.equal(readOps + writeOps + groups.verse.read + groups.verse.write, total);
+            summary.catalog = { readOps, writeOps, views: groups.verse.read, extensionWrites: groups.verse.write };
           }
           await read('verse.overview');
           const profile = await read('verse.profile');

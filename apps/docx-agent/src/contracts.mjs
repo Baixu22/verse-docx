@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { acceptanceRules } from './acceptance-contracts.mjs';
+import { thesisPlanSchema } from './thesis-plan.mjs';
+import { submissionSchema } from './profile.mjs';
 
 const id = z.string().min(1);
 const index = z.int().nonnegative();
@@ -221,6 +223,10 @@ export const views = {
     'Build a compact graph of document relationships and report unresolved targets for fields, references, captions, contents, citations, links and media.',
     z.strictObject({ ...pagination, kind: id.optional(), includeData: z.boolean().default(true) }),
   ],
+  'verse.thesisPlan': [
+    'Plan a blank thesis from supplied content. Submit before, steps, after with version to edit; for file edits append savedAfter to after. Verify pagination separately.',
+    thesisPlanSchema,
+  ],
   'verse.repairPlan': [
     'Generate anchored format.apply steps from caller-provided effective-format predicates. The plan is inspectable and does not mutate the document.',
     repairPlan,
@@ -356,6 +362,10 @@ export const views = {
       includeEvidence: z.boolean().default(true),
     }),
   ],
+  'verse.submissionCheck': [
+    'Evaluate one delivery stage, required criteria, conflicting sources and pending manual review on the inspected version.',
+    submissionSchema,
+  ],
 };
 
 export const tools = {
@@ -391,18 +401,23 @@ export const tools = {
     }),
   ],
   edit: [
-    'Apply ordered SDK operations to the inspected version. Supply at least one observable postcondition. File mode previews unless output is set.',
+    'Apply SDK operations or refresh TOC page numbers in a file. Supply observable postconditions. File mode previews unless output is set.',
     z.strictObject({
       version: id,
       steps: editSteps.optional(),
       confirmImpact: z.string().regex(/^[a-f0-9]{64}$/).optional()
         .describe('Reviewed confirmation from verse.editImpact or a shared repair plan, for these exact steps.'),
       plan: repairPlan.optional().describe('Generate steps from the current document using verse.repairPlan.'),
+      finalize: z.strictObject({ tocPageNumbers: z.literal(true) }).optional()
+        .describe('File mode. Verify and refresh page numbers of existing TOC fields with Microsoft Word on a private candidate.'),
       before: checks.optional(),
       after: z.array(check({ bind })).min(1).max(100),
       details: z.boolean().default(false).describe('Include observed postcondition values, even on success.'),
       output: id.optional().describe('New .docx filename. Never overwrite the source.'),
-    }).refine((value) => Boolean(value.steps) !== Boolean(value.plan), 'Specify exactly one of steps or plan.'),
+    }).refine(({ steps, plan, finalize }) => Boolean(steps) !== Boolean(plan) || (finalize && !steps && !plan),
+      'Specify steps, a repair plan, or file finalization without SDK operations.')
+      .refine(({ steps, plan, confirmImpact, after }) => steps || plan || (!confirmImpact && after.every((check) => !check.bind)),
+        'Receipt bindings and impact confirmation require SDK operations.'),
   ],
 };
 

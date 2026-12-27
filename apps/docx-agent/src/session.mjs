@@ -76,6 +76,8 @@ export async function bindDocument(client, doc, context = {}) {
     const prepared = [];
     for (const step of steps) {
       const { op: name, anchor, bind } = step;
+      if (name === 'verse.insertEquation' && (anchor || Object.keys(bind ?? {}).length))
+        fail('INVALID_BINDING', 'Supply equation content and position before editing.');
       const args = { ...step.args, ...bind };
       checkBindings(step, prepared.length);
       const op = catalog.lookup(name, 'write');
@@ -89,6 +91,8 @@ export async function bindDocument(client, doc, context = {}) {
     }
     for (const { op, args, bind, expectFrom } of [...(input.before ?? []), ...input.after]) {
       const reader = catalog.lookup(op, 'read');
+      if (op === 'verse.submissionCheck' && bind)
+        fail('INVALID_BINDING', 'Supply the complete submission profile before editing.');
       // A receipt may supply includeEvidence, but never the conditions that authorize a live edit.
       if (!bind || op === 'verse.acceptance') await catalog.validate(reader, args);
       if (op === 'verse.acceptance' && Object.keys(bind ?? {}).some((key) => key !== 'includeEvidence'))
@@ -152,6 +156,7 @@ export async function bindDocument(client, doc, context = {}) {
     const input = tools[name][1].parse(request);
     if (name === 'edit') {
       if (input.output) fail('BOUND_DOCUMENT', 'For a bound handle, save through its owner.');
+      if (input.finalize) fail('RENDER_SOURCE_MISSING', 'For exact TOC page numbers, export this revision through its owner and finalize the DOCX file.');
       return edit(input);
     }
     const version = await revision();

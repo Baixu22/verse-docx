@@ -1,0 +1,32 @@
+{
+  "op": "verse.submissionCheck",
+  "args": {
+    "school": "示例学校",
+    "program": "流程演示",
+    "stage": "署名稿",
+    "stages": [
+      { "stage": "署名稿", "requiredRules": ["目录", "公式", "书目", "分节"], "manualChecks": ["核对图中文字与逐页版面"] },
+      { "stage": "盲审稿", "requiredRules": ["目录", "公式", "书目", "分节", "匿名"], "manualChecks": ["检查图片、附件和可识别线索"] }
+    ],
+    "sources": [
+      {
+        "source": "合成样例要求", "edition": "1", "clause": "结构与编号", "stages": ["署名稿", "盲审稿"],
+        "rules": [
+          { "id": "目录", "kind": "toc", "args": { "required": true, "minEntries": 9, "verifyPageTargets": true } },
+          { "id": "公式", "kind": "equations", "args": { "min": 1, "max": 1, "requireNumbered": true, "alignment": "center" } },
+          { "id": "书目", "kind": "citationCoverage", "args": { "heading": "参考文献", "sourceEntries": [
+            { "key": 1, "text": "示例作者. 模拟数据记录方法. 演示文献（虚构）, 2024." }
+          ] } },
+          { "id": "分节", "kind": "paginationLayout", "args": {
+            "sections": [{ "sectionIndex": 0, "startPage": 1 }],
+            "tables": [{ "tableOrdinal": 0, "repeatHeaderWhenSplit": true }]
+          } }
+        ]
+      },
+      {
+        "source": "合成样例要求", "edition": "1", "clause": "匿名", "stages": ["盲审稿"],
+        "rules": [{ "id": "匿名", "kind": "blindReview", "args": { "identities": ["示例审阅人"] } }]
+      }
+    ]
+  }
+}

@@ -1,4 +1,4 @@
 interface:
-  display_name: "Verse DOCX Autonomy"
-  short_description: "Structured DOCX acceptance and native repair"
-  default_prompt: "Use $verse-docx-autonomy to inspect, verify, and safely repair this DOCX with structured evidence."
+  display_name: "Verse DOCX 自主操作"
+  short_description: "论文建稿、实时协作修复、Word 精确分页与分阶段送审验收"
+  default_prompt: "使用 $verse-docx-autonomy 读取文档版本，按要求建稿或修复，保存后逐项核验，说明证据和人工复核项。"

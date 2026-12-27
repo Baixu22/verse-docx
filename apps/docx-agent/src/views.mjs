@@ -1,8 +1,11 @@
 import { checkTypography, checkRunning, checkEquations } from './typesetting.mjs';
-import { checkAbstract } from './profile.mjs';
+import { checkAbstract, compileProfile, profileResult } from './profile.mjs';
+import { checkBlindReview } from './blind-review.mjs';
+import { checkPaginationLayout } from './pagination-layout.mjs';
 import { createHash } from 'node:crypto';
 import { readPackage, storyText, child as xmlChild, children as xmlChildren, descendants as xmlDescendants, attr as xmlAttr } from './package-evidence.mjs';
 import { checkCaptions, checkCitations, checkNumbering } from './numbering.mjs';
+import { compileThesisPlan } from './thesis-plan.mjs';
 import { checkImages } from './image-checks.mjs';
 import { parseCaptionText } from './renderer.mjs';
 import { checkReferences, checkToc, referenceRows, renderedToc } from './target-checks.mjs';
@@ -809,6 +812,10 @@ async function acceptance(doc, input, context = {}) {
         results.push(checkEquations(rule, await getPackage()));
       } else if (rule.kind === 'abstract') {
         results.push(checkAbstract(rule, await getBlocks()));
+      } else if (rule.kind === 'blindReview') {
+        results.push(checkBlindReview(rule, await getPackage()));
+      } else if (rule.kind === 'paginationLayout') {
+        results.push(checkPaginationLayout(rule, await getRender(), args.tables ? await getPackage() : undefined));
       } else if (rule.kind === 'requiredText') {
         const pkg = args.scope === 'document' && await getPackage();
         const projection = pkg && storyText(pkg, args.regions);
@@ -1687,6 +1694,7 @@ export const readers = {
   'verse.render': render,
   'verse.relations': relations,
   'verse.repairPlan': repairPlan,
+  'verse.thesisPlan': (_, input) => compileThesisPlan(input),
   'verse.content': content,
   'verse.paragraphs': paragraphInventory,
   'verse.fields': fieldInventory,
@@ -1696,6 +1704,12 @@ export const readers = {
   'verse.crossReferences': crossReferences,
   'verse.tables': tables,
   'verse.acceptance': acceptance,
+  'verse.submissionCheck': async (doc, input, context) => {
+    const compiled = compileProfile(input);
+    const rows = compiled.rules.length
+      ? (await acceptance(doc, { rules: compiled.rules, includeEvidence: true }, context)).results : [];
+    return profileResult(compiled, rows);
+  },
   'verse.paragraphRepairPlan': paragraphRepairPlan,
   'verse.mediaRepairPlan': mediaRepairPlan,
   'verse.captionRepairPlan': captionRepairPlan,

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { posix } from 'node:path';
 import { unzipSync } from 'fflate';
 import xml from 'xml-js';
 import { fail } from './contracts.mjs';
@@ -20,9 +21,10 @@ export async function readPackage(context) {
   const bytes = await readFile(context.sourceFile);
   if (createHash('sha256').update(bytes).digest('hex') !== context.sourceVersion)
     fail('STALE_SOURCE', 'The DOCX changed before reading package evidence.');
-  const missing = [];
+  const missing = [], names = new Set();
   let size = 0;
   const files = unzipSync(bytes, { filter(entry) {
+    if (!entry.name.endsWith('/')) names.add(entry.name);
     if (!/\.(?:xml|rels)$/iu.test(entry.name)) return false;
     size += entry.originalSize;
     if (size > 64 * 1024 * 1024) fail('INCOMPLETE_PACKAGE', 'XML exceeds the package evidence budget.');
@@ -39,7 +41,31 @@ export async function readPackage(context) {
     } catch { missing.push(name); }
   }
   if (!parts.has('word/document.xml')) missing.push('word/document.xml');
-  return { parts, missing, sourceSha256: context.sourceVersion };
+  return { parts, missing, names, sourceSha256: context.sourceVersion };
+}
+
+export function uninspectedParts({ parts, missing, names }) {
+  const gaps = new Set(missing);
+  if (!names) return [...gaps, 'package inventory unavailable'];
+  for (const name of names) if (!parts.has(name)) gaps.add(name);
+  for (const required of ['[Content_Types].xml', '_rels/.rels', 'word/document.xml']) {
+    if (!parts.has(required)) gaps.add(required);
+  }
+  for (const [name, root] of parts) {
+    if (!name.endsWith('.rels')) continue;
+    const base = posix.dirname(posix.dirname(name));
+    for (const link of children(root, 'Relationship')) {
+      if (/^external$/iu.test(attr(link, 'TargetMode') ?? '')) continue;
+      const target = attr(link, 'Target');
+      try {
+        if (!target) throw new Error('missing target');
+        const path = decodeURIComponent(target.split('#')[0]);
+        const resolved = path.startsWith('/') ? posix.normalize(path).slice(1) : posix.normalize(posix.join(base, path));
+        if (!names.has(resolved)) gaps.add(name + '#unresolved:' + (attr(link, 'Id') ?? '?'));
+      } catch { gaps.add(name + '#unresolved:' + (attr(link, 'Id') ?? '?')); }
+    }
+  }
+  return [...gaps];
 }
 
 function regionOf(path) {

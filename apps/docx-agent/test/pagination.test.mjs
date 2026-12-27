@@ -36,6 +36,12 @@ test('live exact postconditions cannot mutate a document, and a read without a s
     save: async () => assert.fail('Live handle must not be saved implicitly.'),
   };
   const run = await bindDocument({ describe: async () => ({ operations: [] }) }, doc);
+  const stage = { op: 'verse.submissionCheck', path: 'ok', expect: true, args: {
+    school: '示例', program: '示例', stage: ' 送审 ', stages: [{ stage: '送审', requiredRules: ['page-count'] }],
+    sources: [{ source: '示例', edition: '1', clause: '1', stages: ['送审'], rules: pagination(2).args.rules }],
+  } };
+  await assert.rejects(run('edit', { version: '1', steps: [{ op: 'replace', args: {} }], after: [stage] }), { code: 'RENDER_SOURCE_MISSING' });
+  await assert.rejects(run('edit', { version: '1', finalize: { tocPageNumbers: true }, after: [stage] }), { code: 'RENDER_SOURCE_MISSING' });
   await assert.rejects(run('edit', { version: '1', steps: [{ op: 'replace', args: {} }], after: [pagination(2)] }), { code: 'RENDER_SOURCE_MISSING' });
   const { result } = await run('audit', { checks: [pagination(2)] });
   assert.equal(result.unknown, 1);

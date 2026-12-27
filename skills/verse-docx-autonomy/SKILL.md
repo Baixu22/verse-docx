@@ -1,93 +1,36 @@
 ---
 name: verse-docx-autonomy
-description: Use the Verse DOCX agent to inspect and repair Word files or live documents, verify thesis requirements by school and submission stage, and check exact Word pagination. Apply when edits need native SDK operations or evidence for individual acceptance rules.
+description: 使用 Verse DOCX Agent 在本地文件或实时协作文档中建稿、编辑、修复和验收 Word 论文。适用于按学校和送审阶段检查格式、目录页码、公式、引文、盲审信息以及需要 Word 精确分页或 SDK 原生操作的任务。
 metadata:
-  short-description: Structured DOCX acceptance and native repair
+  short-description: 论文建稿、协作修复和 Word 逐项验收
 ---
 
-# Verse DOCX Autonomy
+# Verse DOCX 自主操作
 
-Use this skill for DOCX inspection, acceptance, and repair in this repository. The workflow is template-independent. Infer document structure from evidence and caller-provided rules instead of assuming a university format, fixed heading names, or fixed fonts.
+从含有 `apps/docx-agent/cli.mjs` 的仓库根目录执行。已安装的技能只提供说明，代码与样例在仓库中。缺依赖时用 `pnpm install --frozen-lockfile --filter @verse/docx-agent`。Node 入口为 `apps/docx-agent/src/index.mjs`。保留用户原稿，用新路径交付。
 
-## Entry points
+## 选择流程
 
-Run commands from the Verse DOCX checkout containing `apps/docx-agent/cli.mjs`. An installed skill contains the instructions. The checkout provides the executable and examples. If its dependencies are missing, run `pnpm install --frozen-lockfile --filter @verse/docx-agent` there.
+- **新建论文**：按 `apps/docx-agent/examples/thesis-plan.json` 准备调用方给出的题名、摘要、关键词、章节、图表、公式和文献，不编造材料。用 `verse.thesisPlan` 或 `compileThesisPlan(args)` 取得计划；核对层级、空白前置条件、占位和总步数。按[写入流程](references/repair-workflow.md)执行。运行 `node apps/docx-agent/examples/build-thesis.mjs` 预演合成稿；加未占用的输出路径才会执行 Word 终检并保存样例。
+- **已有稿**：读取版本后定位目标，优先沿用已观察到的样式、编号、节与锚点；用专项计划修改，不套用空白起稿计划。只有目标或要求无法从材料推断时才询问。
+- **协作**：用宿主的 `bindDocument` 绑定当前句柄，照常走 SDK 写入、同步与结构复查，不因协作跳过操作。让宿主从已确认修订导出副本，另记文件哈希，完成保存态和 Word 检查。修订变化后重新取证，不以旧副本代表新修订。
+- **送审**：按[规则说明](references/acceptance-rules.md)核对学校、专业、规范版本、条款与阶段。示例不是正式要求，不推定字体、标题名、纸张或固定模板。
 
-- CLI: `node apps/docx-agent/cli.mjs`
-- Node API: `apps/docx-agent/src/index.mjs`
-- Acceptance examples: `examples/thesis/`
-- Detailed rule shapes: [references/acceptance-rules.md](references/acceptance-rules.md)
-- Repair and exact-pagination workflow: [references/repair-workflow.md](references/repair-workflow.md)
-
-Start with a focused read and retain the returned `version`. In PowerShell, use stdin for JSON requests.
+## 先取证再修改
 
 ```powershell
 '{"op":"verse.overview"}' | node apps/docx-agent/cli.mjs read input.docx -
 '{"op":"verse.acceptance","param":"rules.tableStructure"}' | node apps/docx-agent/cli.mjs catalog input.docx -
 ```
 
-## Inspection sequence
+1. 保留返回的 `version`。从 `verse.overview` 开始；用 `verse.content`、`verse.paragraphs`、`verse.tables` 取得块 ID、完整段落、表格坐标和单元格覆盖情况。按需展开，优先使用结构化证据而非截图或 XML 转储。
+2. 用 `verse.lists` 核对列表序列、层级和标记；用 `verse.sections` 检查页边距、分栏、页眉页脚与节范围。域、题注、引用和链接按需读取 `verse.fields`、`verse.captions`、`verse.references`、`verse.crossReferences`、`verse.toc`、`verse.media` 和 `verse.relations`。
+3. 使用 `catalog` 核对当前参数和能力。修复前确认共享影响；以版本、前置条件、写入步骤和后置条件执行 `edit`。文件先不带 `output` 预演，保存后重开，核对目标、未授权相邻内容和保存差异。失败时检查已完成前缀，禁止仅更换版本号重放。
+4. 按同一版本逐条报告 `passed/failed/unknown`、冲突、必检缺项、建议项、扫描缺口和人工项。只有证据齐全且满足条件才能判通过。命令成功、保存成功和 `automatedOk` 都不等于可提交。给出产物、版本、证据路径及未决事项，不泄露盲审身份原文。
 
-Start with the smallest useful evidence set and expand only when the task requires it.
+## 回归
 
-1. Read `verse.overview` for counts and outline.
-2. Read `verse.content`, `verse.paragraphs`, and `verse.tables` for stable block IDs, headings, table coordinates, cell coverage, and text.
-3. Read `verse.lists` for list sequence IDs, markers, ordinal paths, levels, and optional native numbering state.
-4. Read `verse.sections` for page size, margins, columns, usable geometry, section ranges, and header/footer references.
-5. Read `verse.fields`, `verse.references`, `verse.crossReferences`, `verse.captions`, `verse.toc`, `verse.media`, and `verse.relations` when fields, references, captions, contents, images, or relationship integrity matter.
-6. Use `verse.render` or `examples/thesis/verify-opening-report.mjs` when real Word pagination, page targets, image placement, or caption-relative positions are acceptance inputs.
-
-Keep evidence structured. Prefer node IDs, block addresses, ranges, relation edges, cached field values, and explicit diagnostics over screenshots or raw OOXML dumps.
-
-## Acceptance
-
-Use the caller's requirements. For a school or department profile, select the program, edition and submission stage first. Read [the rule reference](references/acceptance-rules.md) for profiles, blind review, typography, tables, equations and citations. Treat the school and opening-report examples as sample data.
-
-Use `verse.acceptance` for pass, fail, and unknown results. Preserve the distinction.
-
-- `passed` means the evidence satisfies the supplied condition.
-- `failed` means sufficient evidence exists and the condition is not satisfied.
-- `unknown` means the requested evidence or host capability is unavailable.
-
-Check each required rule on the same version. A successful `read` can contain failed or unknown results. Report their IDs and any unscanned regions. For profiles, separate `required` from `advisory` and report conflicting sources. Only report compliance when every applicable requirement has passing evidence and conflicts are resolved.
-
-For exact pagination, keep Word evidence separate from structural SDK evidence. Record page count, paragraph-to-page mapping, bookmark and field resolution, TOC entries, caption pages, image anchors, and the PDF hash when available.
-
-## Repair
-
-Prefer evidence-driven repair plans.
-
-- Paragraphs: `verse.paragraphRepairPlan`
-- Media: `verse.mediaRepairPlan`
-- Captions: `verse.captionRepairPlan`
-- TOC: `verse.tocRepairPlan`
-- Lists: `verse.listRepairPlan`
-- Sections: `verse.sectionRepairPlan`
-- Generic formatting: `verse.repairPlan`
-
-Read [the repair workflow](references/repair-workflow.md) for shared changes, batches and recovery. Review `verse.editImpact` before applying list, section or shared style changes. Pass the reviewed `confirmation` as `confirmImpact` only if the authorized scope covers all affected objects.
-
-Use `edit` with the source version, preconditions, native SDK operations and postconditions. Preview a file edit without `output`, then save to a new path. Reopen that file and check both intended changes and protected neighbors. For a live document, verify the shared revision and use a host-exported snapshot for checks requiring a saved DOCX.
-
-Use stable text anchors or SDK-returned targets. Do not construct mutation targets from guessed OOXML IDs. Prefer native operations such as `styles.paragraph.*`, `format.paragraph.*`, `lists.*`, `sections.*`, `tables.*`, `captions.*`, and `images.*`.
-
-Resolve every text anchor from the same inspected version. Keep replacements disjoint and check the whole affected paragraph, not just a new word count. Use a fresh plan to target inserted text. Live writes are not rolled back on failure. Inspect `details.applied`, read the current revision and rebuild only outstanding changes; never replay the full plan with a bumped version.
-
-Direct XML manipulation is a fallback for a capability that the SDK explicitly reports as unavailable. If used, document the missing capability, scope the change to the smallest package part, reopen the file, and rerun structural and exact acceptance. Never replace a native operation with XML parsing merely because raw XML is easier to access.
-
-## Autonomous decision rules
-
-- Inspect before mutating.
-- Keep source versions and mutation receipts.
-- Treat missing, partial, stale, or unresolved evidence as a reason to inspect again or return `unknown`, not as proof of compliance.
-- Do not hide diagnostics from the caller.
-- Avoid broad scans when a focused view answers the requirement.
-- Reuse the document's observed styles, numbering definitions, anchors, and section topology.
-- Generate a repair plan when the desired change is inferable. Ask for clarification only when the target or desired result cannot be inferred from the document and request.
-
-## Validation
-
-When changing the agent or this skill, check the affected files and validate the skill from the checkout.
+修改本工具或技能后，按仓库 `apps/docx-agent/README.md` 准备合成样例，运行受影响测试。有实际稿件时在副本上验证，保留结果摘要、技能来源和报告的绝对路径。
 
 ```powershell
 node --check apps/docx-agent/src/contracts.mjs
@@ -96,5 +39,3 @@ pnpm --filter @verse/docx-agent test
 $codexRoot = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 python -X utf8 -B (Join-Path $codexRoot 'skills/.system/skill-creator/scripts/quick_validate.py') skills/verse-docx-autonomy
 ```
-
-When a real DOCX is available, run the relevant acceptance command and retain the resulting evidence summary. Link the skill source and any generated report by absolute path in the handoff.

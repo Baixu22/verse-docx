@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory = $true)][string]$InputPath,
   [Parameter(Mandatory = $true)][string]$OutputJson,
   [Parameter(Mandatory = $true)][string]$PdfPath
@@ -44,6 +44,16 @@ function Safe-Property([object]$object, [string]$name) {
   try { return $object.$name } catch { return $null }
 }
 
+function Page-Span([object]$document, [object]$range) {
+  $start = [int]$range.Start
+  $end = [int]$range.End
+  # Range.End 不属于当前范围，直接查询可能取到下一段的位置。
+  $last = [math]::Max($start, $end - 1)
+  $firstPage = Safe-Information ($document.Range($start, $start)) $wdActiveEndPageNumber
+  $lastPage = Safe-Information ($document.Range($last, $last)) $wdActiveEndPageNumber
+  return @{ startPage = $firstPage; endPage = $lastPage }
+}
+
 function Find-ParagraphIndex([object]$paragraphs, [object]$position) {
   if ($null -eq $position) { return $null }
   try { $start = [int]$position } catch { return $null }
@@ -87,6 +97,8 @@ try {
   $document = $word.Documents.Open($InputPath, $false, $true, $false)
   $stage = 'repaginate'
   $document.Repaginate()
+  # 等待打印布局完成后再读取各对象页码，避免把打开时的临时单页布局当成最终证据。
+  $layoutPages = [int]$document.ComputeStatistics($wdStatisticPages, $false)
 
   $stage = 'paragraphs'
   $paragraphs = New-Object System.Collections.Generic.List[object]
@@ -304,11 +316,55 @@ try {
     })
   }
 
+  $stage = 'table-pagination'
+  $tables = New-Object System.Collections.Generic.List[object]
+  for ($i = 1; $i -le $document.Tables.Count; $i++) {
+    $item = $document.Tables.Item($i)
+    $rowHeaders = New-Object System.Collections.Generic.List[object]
+    $rowEvidenceComplete = $true
+    try {
+      for ($j = 1; $j -le $item.Rows.Count; $j++) {
+        $row = $item.Rows.Item($j)
+        $heading = [int]$row.HeadingFormat
+        if ($heading -ne 0 -and $heading -ne -1) { $rowEvidenceComplete = $false }
+        $rowHeaders.Add(($heading -eq -1))
+      }
+      if (!$rowHeaders.Count) { $rowEvidenceComplete = $false }
+    } catch { $rowEvidenceComplete = $false }
+    $range = $item.Range
+    # 表格 Range 的末尾是行结束标记，不是可打印内容。用最后一个单元格的段尾取证。
+    $span = @{ startPage = $null; endPage = $null }
+    try {
+      $cells = $range.Cells
+      $lastCell = $cells.Item($cells.Count).Range
+      $span = Page-Span $document ($document.Range([int]$range.Start, [int]$lastCell.End - 1))
+      # 同行较长的单元格可能延伸到后一页，不能只看最右侧单元格。
+      $from = [int]$range.Start
+      $to = [int]$range.End
+      if ($null -ne $span.endPage) {
+        foreach ($p in $paragraphs) {
+          if ($p.start -ge $from -and $p.end -le $to -and $p.page -gt $span.endPage) { $span.endPage = $p.page }
+        }
+      }
+    } catch { $span.endPage = $null }
+    $tables.Add([pscustomobject]@{
+      tableOrdinal = $i - 1
+      nestingLevel = (Safe-Property $item 'NestingLevel')
+      start = $range.Start
+      end = $range.End
+      startPage = $span.startPage
+      endPage = $span.endPage
+      rowHeaders = $rowHeaders.ToArray()
+      rowEvidenceComplete = $rowEvidenceComplete
+    })
+  }
+
   $stage = 'sections'
   $sections = New-Object System.Collections.Generic.List[object]
   for ($i = 1; $i -le $document.Sections.Count; $i++) {
     $section = $document.Sections.Item($i)
     $setup = $section.PageSetup
+    $span = Page-Span $document $section.Range
     $sections.Add([pscustomobject]@{
       index = $i
       widthPt = (Safe-Number $setup.PageWidth)
@@ -318,8 +374,9 @@ try {
       rightMarginPt = (Safe-Number $setup.RightMargin)
       bottomMarginPt = (Safe-Number $setup.BottomMargin)
       leftMarginPt = (Safe-Number $setup.LeftMargin)
-      startPage = $null
-      endPage = $null
+      startPage = $span.startPage
+      endPage = $span.endPage
+      startKind = (Safe-Property $setup 'SectionStart')
     })
   }
 
@@ -327,6 +384,7 @@ try {
   $document.ExportAsFixedFormat($PdfPath, $wdExportFormatPDF)
   $stage = 'pages'
   $pageCount = [int]$document.ComputeStatistics($wdStatisticPages, $false)
+  if ($layoutPages -ne $pageCount) { throw '导出前后 Word 分页不一致，请重新取证。' }
   $pages = New-Object System.Collections.Generic.List[object]
   for ($page = 1; $page -le $pageCount; $page++) {
     $pageParagraphs = @($paragraphs | Where-Object { $_.page -eq $page })
@@ -343,14 +401,6 @@ try {
     })
   }
 
-  foreach ($section in $sections) {
-    $sectionPages = @($pages | Where-Object { $_.section -eq $section.index })
-    if ($sectionPages.Count) {
-      $section.startPage = ($sectionPages | Select-Object -First 1).number
-      $section.endPage = ($sectionPages | Select-Object -Last 1).number
-    }
-  }
-
   $stage = 'write-json'
   $output = [ordered]@{
     engine = 'Microsoft Word COM'
@@ -361,6 +411,7 @@ try {
     fields = @($fields | ForEach-Object { $_ | Select-Object * })
     toc = @($toc | ForEach-Object { $_ | Select-Object * })
     images = @($images | ForEach-Object { $_ | Select-Object * })
+    tables = $tables.ToArray()
     sections = @($sections | ForEach-Object { $_ | Select-Object * })
     pages = @($pages | ForEach-Object { $_ | Select-Object * })
   }

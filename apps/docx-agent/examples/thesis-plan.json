@@ -1,0 +1,63 @@
+{
+  "op": "verse.thesisPlan",
+  "args": {
+    "title": "两组合成样本的记录数比较（流程演示）",
+    "abstracts": [
+      {
+        "heading": "摘要",
+        "text": "本文比较两组合成样本的记录数，演示图表与引用的写入。",
+        "keywordsLabel": "关键词：",
+        "separator": "；",
+        "keywords": ["合成样本", "记录数", "文档"]
+      },
+      {
+        "heading": "Abstract",
+        "text": "We compare record counts in two synthetic groups to illustrate tables, figures and citations.",
+        "keywordsLabel": "Keywords:",
+        "separator": ";",
+        "keywords": ["synthetic samples", "record counts", "documents"]
+      }
+    ],
+    "toc": { "title": "目录", "depth": 2 },
+    "sections": [
+      {
+        "heading": "第1章 方法",
+        "blocks": [
+          { "kind": "paragraph", "text": "按示例方法[1]统计各组记录数。" },
+          { "kind": "equation", "args": { "latex": "N=n_1+n_2", "number": "1-1" } }
+        ]
+      },
+      {
+        "heading": "1.1 样本",
+        "level": 2,
+        "blocks": [{ "kind": "paragraph", "text": "所有记录均为合成数据。" }]
+      },
+      {
+        "heading": "第2章 结果",
+        "blocks": [
+          {
+            "kind": "table",
+            "caption": "表2-1 两组模拟记录",
+            "repeatHeader": true,
+            "cells": [["组别", "数量"], ["甲", "16"], ["乙", "23"]]
+          },
+          {
+            "kind": "figure",
+            "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAABVCAIAAABvt1lCAAAA4klEQVR4nO3SMQHAIADAMMDE5KEG3zOw3uxIFPTofPYZ8GXdDuC/zEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcJHOQzEEyB8kcpBeCYQGlHEW6BAAAAABJRU5ErkJggg==",
+            "alt": "蓝色矩形代表合成样本",
+            "caption": "图2-1 模拟样本示意"
+          }
+        ]
+      },
+      {
+        "heading": "结论",
+        "blocks": [{ "kind": "paragraph", "text": "乙组比甲组多七条记录。" }]
+      }
+    ],
+    "references": { "heading": "参考文献", "entries": ["[1] 示例作者. 模拟数据记录方法. 演示文献（虚构）, 2024."] },
+    "backMatter": [
+      { "heading": "附录A", "blocks": [{ "kind": "paragraph", "text": "数据和文献均为虚构，仅供测试。" }] },
+      { "heading": "致谢", "blocks": [{ "kind": "paragraph", "text": "感谢示例审阅人。" }] }
+    ]
+  }
+}
