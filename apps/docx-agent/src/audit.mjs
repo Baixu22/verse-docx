@@ -108,6 +108,7 @@ export async function audit(read, checks, details = false) {
   };
   async function observe(query) {
     const { op, args, path, compare } = query;
+    if (op === 'verse.acceptance' && path !== 'ok') return fetch(op, { ...args, evidenceMode: 'full' });
     if (compare === 'every' || /^(?:outline\.)?(?:items|blocks)\.\*(?:\.|$)/.test(path)) return everyPage(fetch, query);
     const data = await fetch(op, args);
     if (path === 'total' || (op === 'verse.ranges' && args.where && path?.startsWith('items.')))
@@ -126,7 +127,7 @@ export async function audit(read, checks, details = false) {
       result = { status: passed ? 'passed' : 'failed', actual, expect };
       if (op === 'verse.acceptance' && path === 'ok' && expect === true && !passed) {
         if (data.unknown > 0 && data.failed === 0) result.status = 'unknown';
-        result.rules = data.results.filter((rule) => rule.status !== 'passed').slice(0, 8).map(
+        result.rules = data.results.filter((rule) => rule.status !== 'passed').map(
           ({ id, kind, status, message, evidence }) => ({ id, kind, status, message, evidence }),
         );
       }

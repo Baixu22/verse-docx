@@ -1,3 +1,6 @@
+import { convertMath } from './math-conversion.mjs';
+import { creationBlocks, formattedCreate } from './compose-contracts.mjs';
+import { expressions } from './compose.mjs';
 import { createHash } from 'node:crypto';
 import { createCatalog } from './catalog.mjs';
 import { fail, tools } from './contracts.mjs';
@@ -42,6 +45,8 @@ export async function bindDocument(client, doc, context = {}) {
   async function read({ op: name, args, path, pick }, scope) {
     const op = catalog.lookup(name, 'read');
     const input = await catalog.validate(op, args);
+    // A projection or assertion must address the original row indices.
+    if (name === 'verse.acceptance' && (path || pick) && !args?.evidenceMode) input.evidenceMode = 'full';
     const value = op.schema ? await readers[name](doc, input, scope) : await op.invoke(input);
     success(value, name);
     const selected = select(value, path);
@@ -76,9 +81,29 @@ export async function bindDocument(client, doc, context = {}) {
     const prepared = [];
     for (const step of steps) {
       const { op: name, anchor, bind } = step;
-      if (name === 'verse.insertEquation' && (anchor || Object.keys(bind ?? {}).length))
-        fail('INVALID_BINDING', 'Supply equation content and position before editing.');
+      if (Object.hasOwn(formattedCreate, name) && (step.args.formatProfile !== undefined ||
+          (name === 'create.table' && step.args.styleId !== undefined))) {
+        if (anchor || bind) fail('INVALID_BINDING', 'Supply the formatted creation position before editing.');
+        const args = creationBlocks(name, step.args);
+        const compose = catalog.lookup('verse.compose', 'write');
+        await catalog.validate(compose, args);
+        prepared.push({ op: { ...compose, name }, step: { ...step, args } });
+        continue;
+      }
+      const equation = name === 'verse.insertEquation';
+      if (equation && (anchor || Object.keys(bind ?? {}).some((k) => k !== 'target')))
+        fail('INVALID_BINDING', 'Only the target of an equation can be bound to an earlier block.');
+      if (name === 'verse.compose' && (anchor || Object.keys(bind ?? {}).length))
+        fail('INVALID_BINDING', 'Supply all composition blocks and the insertion position before editing.');
+      if (name === 'tables.setCellContent' && (anchor || Object.keys(bind ?? {}).some((k) => k !== 'nodeId')))
+        fail('INVALID_BINDING', 'Only nodeId may be bound for a rich cell.');
       const args = { ...step.args, ...bind };
+      if (equation && bind?.target) {
+        const match = /^(\d+)\.(paragraph|heading)$/u.exec(bind.target);
+        if (!match || prepared[Number(match[1])]?.op.name !== 'create.' + match[2])
+          fail('INVALID_BINDING', 'Bind target to i.paragraph or i.heading from a create step.');
+        args.target = { kind: 'block', nodeType: match[2], nodeId: bind.target };
+      }
       checkBindings(step, prepared.length);
       const op = catalog.lookup(name, 'write');
       if (
@@ -107,6 +132,12 @@ export async function bindDocument(client, doc, context = {}) {
     }
     await prepareAnchors(doc, prepared);
     const verifyImpact = await confirmImpact(doc, steps, input.confirmImpact);
+    const converted = await convertMath(steps.flatMap(({ op, args }) => {
+      if (op === 'verse.insertEquation') return [args];
+      if (op === 'verse.compose') return expressions(args.blocks);
+      if (op === 'tables.setCellContent') return expressions([args]);
+      return [];
+    }));
     for (const [index, { op, step, anchor, selection }] of prepared.entries()) {
       try {
         const args = argumentsFrom(step, receipts);
@@ -116,7 +147,7 @@ export async function bindDocument(client, doc, context = {}) {
           if (op.name === 'replace') params.expectedText = anchor.text;
         }
         await checkRevision(version);
-        const result = await op.invoke(params);
+        const result = await (op.schema ? op.invoke(params, converted) : op.invoke(params));
         const receipt = success(result, op.name);
         receipts.push(result);
         applied.push({ op: op.name, changeMode: receipt?.appliedChangeMode });

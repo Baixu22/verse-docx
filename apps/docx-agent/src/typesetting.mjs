@@ -70,26 +70,79 @@ export function checkRunning(rule, pkg) {
   }));
 }
 
-export function checkTypography(rule, pkg) {
+function themeFonts(pkg) {
+  const rels = children(pkg.parts.get('word/_rels/document.xml.rels'), 'Relationship');
+  const rel = rels.find((r) => attr(r, 'Type')?.endsWith('/theme'));
+  const target = attr(rel, 'Target');
+  const theme = pkg.parts.get(target ? posix.resolve('/word', target).slice(1) : 'word/theme/theme1.xml');
+  const scheme = descendants(theme, 'fontScheme')[0];
+  const lang = attr(child(pkg.parts.get('word/settings.xml'), 'themeFontLang'), 'eastAsia');
+  const script = /^zh-(?:TW|HK|MO|Hant)/iu.test(lang) ? 'Hant' : /^zh/iu.test(lang) ? 'Hans'
+    : /^ja/iu.test(lang) ? 'Jpan' : /^ko/iu.test(lang) ? 'Hang' : undefined;
+  return (name) => {
+    const match = /^(major|minor)(Ascii|HAnsi|EastAsia|Bidi)$/u.exec(name);
+    if (!match || attr(rel, 'TargetMode') === 'External') return;
+    const group = child(scheme, match[1] + 'Font');
+    const family = match[2] === 'EastAsia' ? 'ea' : match[2] === 'Bidi' ? 'cs' : 'latin';
+    return attr(child(group, family), 'typeface') || (family === 'ea' && script
+      ? attr(children(group, 'font').find((n) => attr(n, 'script') === script), 'typeface') : undefined);
+  };
+}
+
+function typographyFix(nodeId, changed, expected, content, actual) {
+  if (!nodeId) return;
+  const args = { blockId: nodeId };
+  const faces = changed.filter((key) => ['ascii', 'eastAsia', 'hAnsi'].includes(key));
+  const inline = {};
+  if (faces.length) inline.rFonts = Object.fromEntries(faces.map((key) => [key, expected[key]]));
+  if (changed.includes('fontSizePt')) inline.fontSize = expected.fontSizePt;
+  if (Object.keys(inline).length)
+    return { op: 'format.apply', anchor: { blockId: nodeId, text: content }, args: { inline } };
+  const indent = changed.filter((k) => k === 'left' || k === 'firstLine');
+  if (indent.length) return { op: 'format.paragraph.setIndentation',
+    args: { ...args, ...Object.fromEntries(indent.map((k) => [k, expected[k]])) } };
+  const lineRule = expected.lineRule ?? actual.lineRule;
+  const line = expected.line ?? actual.line;
+  if (changed.some((k) => k === 'line' || k === 'lineRule') && line && lineRule)
+    return { op: 'format.paragraph.setSpacing', args: { ...args, line, lineRule } };
+}
+
+export function checkTypography(rule, pkg, sample) {
   if (!pkg || pkg.missing.length) return result(rule, []);
   const styles = pkg.parts.get('word/styles.xml');
+  const resolveFont = themeFonts(pkg);
+  const { text: needle, styleId, nodeIds, match = 'equals' } = rule.args;
+  const pending = new Set(nodeIds);
   const definitions = children(styles, 'style');
   const defaults = child(styles, 'docDefaults');
   const rows = [];
   for (const [index, p] of descendants(pkg.parts.get('word/document.xml'), 'p').entries()) {
-    if (!text(p).includes(rule.args.text)) continue;
+    if (sample && sample !== p) continue;
+    const nodeId = attr(p, 'paraId');
+    if (nodeIds && !nodeIds.includes(nodeId)) continue;
+    const subject = text(p).trim();
+    if (needle && !(match === 'equals' ? subject === needle.trim() : subject[match](needle.trim()))) continue;
     const pPr = child(p, 'pPr');
     const style = value(pPr, 'pStyle') ?? attr(definitions.find((s) => attr(s, 'type') === 'paragraph' && attr(s, 'default') === '1'), 'styleId');
+    if (styleId && style !== styleId) continue;
+    pending.delete(nodeId);
     const actual = {}, sources = {}, unresolved = [];
     const assign = (name, val, origin) => {
       if (val !== undefined) { actual[name] = val; sources[name] = origin; }
     };
     const apply = (props, origin, run) => {
       if (run) {
+        const size = number(value(props, 'sz'));
+        if (size !== undefined) assign('fontSizePt', size / 2, origin);
         const fonts = child(props, 'rFonts');
         for (const script of ['eastAsia', 'ascii', 'hAnsi']) {
           assign(script, attr(fonts, script), origin);
-          if (attr(fonts, script + 'Theme')) delete actual[script];
+          const theme = attr(fonts, script + 'Theme');
+          if (theme) {
+            delete actual[script];
+            delete sources[script];
+            assign(script, resolveFont(theme), origin + ':' + theme);
+          }
         }
       } else {
         const spacing = child(props, 'spacing'), ind = child(props, 'ind');
@@ -113,10 +166,14 @@ export function checkTypography(rule, pkg) {
     inherit(style);
     apply(pPr, 'direct', false);
     if (actual.line != null && !actual.lineRule) assign('lineRule', 'auto', 'default');
-    if (actual.firstLineChars != null) delete actual.firstLine;
+    if (actual.firstLineChars != null) {
+      delete actual.firstLine;
+      delete sources.firstLine;
+    }
     const base = { ...actual }, origins = { ...sources }, paragraphGaps = [...unresolved];
-    const seen = new Set();
+    const start = rows.length;
     for (const [i, run] of descendants(p, 'r').entries()) {
+      if (run.name === 'm:r') continue;
       const content = text(run);
       if (!content.trim()) continue;
       for (const key of Object.keys(actual)) delete actual[key];
@@ -126,18 +183,28 @@ export function checkTypography(rule, pkg) {
       const pr = child(run, 'rPr');
       inherit(value(pr, 'rStyle'), new Set(), true);
       apply(pr, 'direct', true);
-      const expected = { ...rule.args.properties };
+      const expected = sample ? { ...actual } : { ...rule.args.properties };
       if (!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(content)) delete expected.eastAsia;
-      if (!/[a-z0-9]/iu.test(content)) delete expected.ascii;
+      if (!/[\x21-\x7e]/u.test(content)) delete expected.ascii;
       if (!/[\u00C0-\u024F]/u.test(content)) delete expected.hAnsi;
-      Object.keys(expected).forEach((k) => seen.add(k));
       const row = compare(index + ':' + i, expected, { ...actual }, { ...sources });
-      if (unresolved.length) row.missing.push('style:' + unresolved.join(','));
+      if (sample) row.run = run;
+      const skipped = Object.keys(sample ? actual : rule.args.properties).filter((k) => !(k in expected));
+      if (skipped.length) row.notApplicable = skipped;
+      if (nodeId) row.nodeId = nodeId;
+      if (row.different.length) {
+        row.expected = expected;
+        row.suggestedFix = typographyFix(nodeId, row.different, expected, content, actual);
+      }
+      if (unresolved.length && Object.keys(expected).length) row.missing.push('style:' + unresolved.join(','));
       rows.push(row);
     }
-    for (const key of Object.keys(rule.args.properties)) if (!seen.has(key)) rows.push({ id: index, missing: [key], different: [] });
+    if (rows.length === start) rows.push({ id: index, nodeId, missing: ['textRun'], different: [] });
   }
-  return result(rule, rows);
+  for (const nodeId of pending) rows.push({ nodeId, missing: ['paragraph'], different: [] });
+  const checked = result(rule, rows);
+  if (!rows.length) checked.evidence.reason = 'no matching paragraphs';
+  return checked;
 }
 
 export function checkEquations(rule, pkg) {
@@ -173,7 +240,12 @@ export function checkEquations(rule, pkg) {
         else if (requireNumbered && objects.length > 1) missing.push('number');
         if (alignment !== undefined && actual.alignment !== alignment) different.push('alignment');
         const id = objects.length === 1 ? index : index + ':' + ordinal;
-        rows.push({ id, actual: { ...actual, mathText }, missing, different, ...(label && objects.length === 1 && { number: label }) });
+        const nodeId = attr(paragraph, 'paraId');
+        const suggestedFix = nodeId && different.includes('alignment') ? {
+          op: 'format.paragraph.setAlignment', args: { blockId: nodeId, alignment },
+        } : undefined;
+        rows.push({ id, actual: { ...actual, mathText }, missing, different, ...(nodeId && { nodeId }),
+          ...(suggestedFix && { suggestedFix }), ...(label && objects.length === 1 && { number: label }) });
       }
     }
   }
@@ -183,5 +255,7 @@ export function checkEquations(rule, pkg) {
     rows.push({ id: 'count', actual: count, expected: { min, max }, missing: [], different: ['count'] });
   if (!rows.length && (requireNumbered || alignment !== undefined))
     rows.push({ id: 'equation', actual: count, missing: [], different: ['equation'] });
-  return result(rule, rows);
+  const checked = result(rule, rows);
+  checked.evidence.count = count;
+  return checked;
 }

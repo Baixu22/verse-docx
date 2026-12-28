@@ -2,11 +2,28 @@ import { z } from 'zod';
 import { ruleArgs, ruleIndex } from './acceptance-contracts.mjs';
 import { fail, page, views } from './contracts.mjs';
 import { equationArgs, insertEquation } from './equation.mjs';
+import { composeArgs, cellArgs, formattedCreate } from './compose-contracts.mjs';
+import { compose, setCellContent } from './compose.mjs';
 import { tocArgs, insertToc } from './thesis-plan.mjs';
 
 // File and session ownership stays with the host. Revision is captured on the bound handle.
 const reserved = new Set(['doc', 'out', 'force', 'sessionId', 'expectedRevision', 'valueFile', 'dryRun']);
 const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
+
+// The SDK uses "json" for unknown values, including union branches. In JSON
+// Schema an unconstrained branch must not make its typed siblings mutually exclusive.
+function jsonSchema(schema) {
+  if (Array.isArray(schema)) return schema.map(jsonSchema);
+  if (!schema || typeof schema !== 'object') return schema;
+  if (schema.type === 'json') {
+    const { type, ...rest } = schema;
+    return { ...rest, 'x-sdk-type': type };
+  }
+  const entries = Object.entries(schema).map(([key, value]) => [
+    key === 'oneOf' && value.some?.((branch) => branch.type === 'json') ? 'anyOf' : key, jsonSchema(value),
+  ]);
+  return Object.fromEntries(entries);
+}
 
 export async function createCatalog(client, doc) {
   const { operations } = await client.describe();
@@ -39,8 +56,22 @@ export async function createCatalog(client, doc) {
   if (entries.get('insert')?.mode === 'write') {
     entries.set('verse.insertEquation', {
       name: 'verse.insertEquation', mode: 'write', schema: equationArgs,
-      description: 'Insert editable Word math from LaTeX or restricted OMML. Direct mode; inline position or a separate paragraph (default: append). Supply arguments without anchor or bind.',
-      invoke: (args) => insertEquation(doc, args),
+      description: 'Insert editable Word math from Temml-supported LaTeX or restricted OMML. Use inline or a centered paragraph. Only target may be bound to an earlier block receipt.',
+      invoke: (args, converted) => insertEquation(doc, args, converted),
+    });
+  }
+  if (entries.has('replace') && entries.has('create.paragraph')) {
+    entries.set('verse.compose', {
+      name: 'verse.compose', mode: 'write', schema: composeArgs,
+      description: 'Insert ordered paragraphs, headings, equations and rectangular tables with rich runs as one edit step.',
+      invoke: (args, converted) => compose(doc, args, converted),
+    });
+  }
+  if (entries.has('selection.extractOoxml') && entries.has('blocks.delete') && entries.has('replace')) {
+    entries.set('tables.setCellContent', {
+      name: 'tables.setCellContent', mode: 'write', schema: cellArgs,
+      description: 'Replace a cell in a simple rectangular body table. Use the returned table address for subsequent writes. Use batch composition to build entire tables.',
+      invoke: (args, converted) => setCellContent(doc, args, converted),
     });
   }
 
@@ -86,12 +117,21 @@ export async function createCatalog(client, doc) {
         return { ...result, parameters: param ? properties[param] : properties, required };
       }
       const params = await parameters(op);
+      if (Object.hasOwn(formattedCreate, name)) {
+        result.withFormatProfile = z.toJSONSchema(formattedCreate[name], { io: 'input' });
+        if (param === 'formatProfile') return { ...result, parameters: result.withFormatProfile.properties.formatProfile };
+      }
       if (param) {
         const detail = params.find((p) => p.name === param);
         if (!detail) fail('UNKNOWN_PARAMETER', param);
-        return { ...result, parameter: detail };
+        return { ...result, parameter: { ...detail, ...(detail.schema && { schema: jsonSchema(detail.schema) }) } };
       }
-      return { ...result, parameters: params.map((p) => p.name + (p.required ? '!' : '') + ' ' + p.type) };
+      const properties = Object.fromEntries(params.map((p) => [p.name, {
+        ...(p.description && { description: p.description }),
+        ...(p.schema ? jsonSchema(p.schema) : ['number', 'boolean', 'string', 'integer'].includes(p.type) ? { type: p.type } : {}),
+      }]));
+      return { ...result, parameters: { type: 'object', properties, additionalProperties: false,
+        required: params.filter((p) => p.required).map((p) => p.name) } };
     }
     if (param) fail('MISSING_OPERATION', 'Specify op with param.');
     const matches = [...entries.values()].filter((op) => !mode || mode === op.mode);
@@ -102,7 +142,9 @@ export async function createCatalog(client, doc) {
         groups[group] ??= { read: 0, write: 0 };
         groups[group][mode]++;
       }
-      return { total: matches.length, groups };
+      const operations = { read: [], write: [] };
+      for (const op of matches) operations[op.mode].push(op.name);
+      return { total: matches.length, groups, operations };
     }
     const terms = search.toLowerCase().split(/\s+/);
     const hit = matches.filter((op) =>
@@ -117,7 +159,7 @@ export async function createCatalog(client, doc) {
       hit.map(({ name, mode, description, tracked }) => ({
         op: name,
         mode,
-        description: description?.length > 200 ? description.slice(0, 199) + '…' : description,
+        description,
         tracked,
       })),
       input,
@@ -134,9 +176,10 @@ export async function createCatalog(client, doc) {
     for (const { name, required } of params) {
       if (required && !own(args, name)) fail('MISSING_PARAMETER', op.name + ' requires ' + name);
     }
-    if (op.name === 'templates.apply' && args.source?.kind !== 'base64') fail('INLINE_ONLY', 'Use a base64 template.');
+    if (op.name === 'templates.apply' && args.source?.kind !== 'base64')
+      fail('INLINE_ONLY', 'Use {kind:"base64", data, filename}. Only the local CLI reads absolute DOCX paths.');
     if (['images.replaceSource', 'create.image'].includes(op.name) && !/^data:image\//i.test(args.src)) {
-      fail('INLINE_ONLY', 'Provide an inline data:image URI.');
+      fail('INLINE_ONLY', 'Use a data:image URI. Only the local CLI reads absolute image paths.');
     }
     return args;
   }

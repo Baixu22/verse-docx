@@ -137,6 +137,59 @@ test('collaborative formula edits reach the peer and persist as editable math in
     assert.deepEqual(objects.map(textOf), ['ab']);
     assert.equal(descendants(objects[0], 'f').length, 1);
     assert.equal(checkEquations(rule({ min: 1, max: 1, requireNumbered: true }), pkg).status, 'passed');
+    const live = await run('read', { op: 'verse.overview' });
+    const composed = await run('edit', {
+      version: live.version,
+      steps: [{ op: 'verse.compose', args: { blocks: [
+        { kind: 'paragraph', runs: [{ text: 'Series' }, { latex: 'a_n' }] },
+        { kind: 'table', threeLine: true, cells: [['Head'], [{ runs: [{ latex: 'b_i' }] }]] },
+        { kind: 'paragraph', text: 'SharedEnd' },
+      ] } }],
+      after: [{ op: 'verse.overview', path: 'counts.tables', expect: 1 }],
+    });
+    assert.equal(composed.checks.ok, true);
+    for (let i = 0; i < 80 && !(await peer.getText({})).includes('SharedEnd'); i++) await delay(50);
+    assert.match(await peer.getText({}), /SharedEnd/u);
+    const second = join(dir, 'composed.docx');
+    assert.equal((await peer.save({ out: second })).saved, true);
+    const shared = await readPackage({ sourceFile: second, sourceVersion: await fingerprint(second) });
+    assert.deepEqual(descendants(shared.parts.get('word/document.xml'), 'oMath').map(textOf), ['ab', 'an', 'bi']);
+    const body = shared.parts.get('word/document.xml');
+    assert.equal(descendants(body, 'tbl').length, 1);
+    assert.equal(descendants(descendants(body, 'tbl')[0], 'oMath').length, 1);
+    assert.match(textOf(body), /Bold and italic.*（3-2）.*Series.*SharedEnd/su);
+    const current = await run('read', { op: 'verse.overview' });
+    await run('edit', {
+      version: current.version,
+      steps: [
+        { op: 'create.table', args: { rows: 1, columns: 2 } },
+        { op: 'tables.setCellContent', bind: { nodeId: '0.table.nodeId' },
+          args: { rowIndex: 0, columnIndex: 0, runs: [{ text: 'Draft' }, { latex: 'x_i' }] } },
+        { op: 'tables.setCellContent', bind: { nodeId: '1.table.nodeId' },
+          args: { rowIndex: 0, columnIndex: 0, runs: [{ text: 'FirstCell' }, { latex: 'd_i' }] } },
+        { op: 'tables.setCellContent', bind: { nodeId: '2.table.nodeId' },
+          args: { rowIndex: 0, columnIndex: 1, runs: [{ text: 'CellMath' }, { latex: 'c_k' }] } },
+      ],
+      after: [{ op: 'verse.overview', path: 'counts.tables', expect: 2 }],
+    });
+    for (let i = 0; i < 80 && !(await peer.getText({})).includes('CellMath'); i++) await delay(50);
+    const third = join(dir, 'cell.docx');
+    await peer.save({ out: third });
+    const saved = await readPackage({ sourceFile: third, sourceVersion: await fingerprint(third) });
+    const cells = descendants(saved.parts.get('word/document.xml'), 'tc');
+    assert.equal(textOf(cells.at(-2)), 'FirstCelldi');
+    const tc = cells.at(-1);
+    assert.equal(textOf(tc), 'CellMathck');
+    assert.equal(descendants(tc, 'oMath').length, 1);
+    const latest = await run('read', { op: 'verse.overview' });
+    const formatted = await run('edit', {
+      version: latest.version,
+      steps: [{ op: 'create.paragraph', args: { text: 'SharedProfile', formatProfile: {
+        rPr: '<w:rPr><w:sz w:val="24"/></w:rPr>',
+      } } }],
+      after: [{ op: 'verse.find', args: { text: 'SharedProfile' }, path: 'total', expect: 1 }],
+    });
+    assert.equal(formatted.checks.ok, true);
     await peer.close({ discard: true });
     await doc.close({ discard: true });
   } finally {

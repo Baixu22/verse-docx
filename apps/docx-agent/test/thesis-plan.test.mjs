@@ -29,6 +29,8 @@ test('thesis validation identifies missing, placeholder, malformed and skipped c
     [{ sections: [{ ...simple.sections[0], level: 2 }] }, ['sections', 0, 'level']],
     [{ sections: [...simple.sections, { ...simple.sections[0], level: 3 }] }, ['sections', 1, 'level']],
     [{ sections: blocks({ kind: 'paragraph', text: 'Ready? {{replace me}}' }) }, ['sections', 0, 'blocks', 0, 'text']],
+    [{ sections: blocks({ kind: 'paragraph', runs: [{ text: '{{wait' }, { text: '}}', bold: true }] }) },
+      ['sections', 0, 'blocks', 0, 'runs']],
     [{ sections: blocks({ kind: 'paragraph', text: 'One\nTwo' }) }, ['sections', 0, 'blocks', 0, 'text']],
     [{ sections: blocks({ kind: 'table', caption: 'Table 1', cells: [['A', 'B'], ['C']] }) }, ['sections', 0, 'blocks', 0, 'cells', 1]],
     [{ sections: blocks({ kind: 'figure', caption: 'Figure 1', alt: 'Graphic', src: 'file:///graphic.png' }) }, ['sections', 0, 'blocks', 0, 'src']],
@@ -36,7 +38,10 @@ test('thesis validation identifies missing, placeholder, malformed and skipped c
     [{ references: { heading: 'References', entries: [] } }, ['references', 'entries']],
   ];
   for (const [patch, path] of cases) assert.deepEqual(issues({ ...simple, ...patch })[0].path, path);
-  assert.match(issues({ ...simple, sections: blocks(...Array.from({ length: 100 }, () => ({ kind: 'paragraph', text: 'More' }))) })[0].message, /100-step/u);
+  const large = compileThesisPlan({ ...simple, sections: blocks(...Array.from({ length: 300 }, () => ({ kind: 'paragraph', text: 'More' }))) });
+  assert.equal(large.steps.length, 1);
+  assert.equal(large.steps[0].op, 'verse.compose');
+  assert.equal(large.steps[0].args.blocks.length, 305);
 });
 
 test('plans bind to this batch’s own tables and TOC and distinguish saved-file checks', () => {

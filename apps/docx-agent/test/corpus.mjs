@@ -49,11 +49,12 @@ try {
             for (const [op, cap] of Object.entries((await doc.capabilities.get({})).operations)) {
               if (!cap.available) continue;
               const { result } = await run('catalog', { op });
-              assert.ok(Array.isArray(result.parameters), op);
+              assert.equal(result.parameters.type, 'object', op);
+              assert.ok(result.parameters.properties, op);
               if (result.mode === 'write') writeOps++;
               else readOps++;
             }
-            assert.equal(readOps + writeOps + groups.verse.read + groups.verse.write, total);
+            assert.equal(readOps + writeOps + groups.verse.read + groups.verse.write + 1, total);
             summary.catalog = { readOps, writeOps, views: groups.verse.read, extensionWrites: groups.verse.write };
           }
           await read('verse.overview');

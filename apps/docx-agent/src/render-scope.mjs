@@ -9,12 +9,12 @@ const fileRules = new Set(['typography', 'runningStories', 'equations', 'paginat
 export function requiresRenderedFile(query, fileMode) {
   const { op, args, expectFrom } = query;
   if (expectFrom && requiresRenderedFile(expectFrom, fileMode)) return true;
-  if (op === 'verse.render' || (exactViews.has(op) && args?.exact === true)) return true;
+  if (op === 'verse.extractStyleProfile' || op === 'verse.render' || (exactViews.has(op) && args?.exact === true)) return true;
   if (op === 'verse.submissionCheck') return Array.isArray(args?.sources) && args.sources.some((source) =>
     Array.isArray(source?.stages) && source.stages.some((s) => typeof s === 'string' && s.trim() === String(args.stage).trim()) &&
     requiresRenderedFile({ op: 'verse.acceptance', args: { rules: source.rules } }, fileMode));
   return op === 'verse.acceptance' && args?.rules?.some(({ kind, args: rule = {} }) => (
-    fileRules.has(kind) || (kind === 'requiredText' && rule.scope === 'document') ||
+    fileRules.has(kind) || (kind === 'citationCoverage' && rule.requireSuperscript) || (kind === 'requiredText' && rule.scope === 'document') ||
     (kind === 'tableStructure' && Array.isArray(rule.items) && rule.items.some((item) => item?.repeatHeaderRows !== undefined)) ||
     (kind === 'captions' && (rule.exact === true || (fileMode && rule.exact !== false))) ||
     (kind === 'mediaAccessibility' && (rule.exact !== false || rule.requireSamePage === true || rule.requireCaptionBelow === true))

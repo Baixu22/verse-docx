@@ -151,15 +151,15 @@ function checkParagraphs(rows, entry) {
     if (filter.different.length) continue;
     if (filter.missing.length) {
       uncertain++;
-      if (missing.length < 10) missing.push({ nodeId: row.nodeId, source: 'where', paths: filter.missing });
+      missing.push({ nodeId: row.nodeId, source: 'where', paths: filter.missing });
       continue;
     }
     count++;
     if (nodes.length < 10) nodes.push(row.nodeId);
     const assertion = compareProperties(row, properties);
-    if (assertion.missing.length && missing.length < 10)
+    if (assertion.missing.length)
       missing.push({ nodeId: row.nodeId, source: 'properties', paths: assertion.missing });
-    if (assertion.different.length && mismatches.length < 10)
+    if (assertion.different.length)
       mismatches.push({ nodeId: row.nodeId, text: row.text.slice(0, 160), paths: assertion.different });
   }
   const failed = count + uncertain < min || (max !== undefined && count > max) || mismatches.length > 0;

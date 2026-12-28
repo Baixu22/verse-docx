@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { text } from 'node:stream/consumers';
-import { problem, runFile } from './src/index.mjs';
+import { problem } from './src/index.mjs';
+import { runLocal } from './src/local.mjs';
 import { encode, serve, specifications } from './src/transport.mjs';
 
 const [tool, source, request, flag, ...extra] = process.argv.slice(2);
@@ -24,7 +25,7 @@ try {
           : request?.startsWith('@')
             ? await readFile(request.slice(1), 'utf8')
             : (request ?? '{}');
-      const response = await runFile(path, tool, JSON.parse(raw.replace(/^\uFEFF/, '')));
+      const response = await runLocal(path, tool, JSON.parse(raw.replace(/^\uFEFF/, '')));
       console.log(encode(response, flag === '--full' ? Infinity : undefined));
       if (tool === 'audit' && !response.result.ok) process.exitCode = 2;
     }

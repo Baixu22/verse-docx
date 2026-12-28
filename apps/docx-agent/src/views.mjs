@@ -1,8 +1,10 @@
 import { checkTypography, checkRunning, checkEquations } from './typesetting.mjs';
 import { checkAbstract, compileProfile, profileResult } from './profile.mjs';
 import { checkBlindReview } from './blind-review.mjs';
+import { projectRule } from './report.mjs';
 import { checkPaginationLayout } from './pagination-layout.mjs';
 import { createHash } from 'node:crypto';
+import { extractStyleProfile, profileToRules } from './style-profile.mjs';
 import { readPackage, storyText, child as xmlChild, children as xmlChildren, descendants as xmlDescendants, attr as xmlAttr } from './package-evidence.mjs';
 import { checkCaptions, checkCitations, checkNumbering } from './numbering.mjs';
 import { compileThesisPlan } from './thesis-plan.mjs';
@@ -897,7 +899,7 @@ async function acceptance(doc, input, context = {}) {
         const message = missing ? 'The requested table is absent.' : passed ? 'Empty-cell count passed.' : 'Too many empty cells were found.';
         results.push(acceptanceResult(rule, passed ? 'passed' : 'failed', message, {
           tableOrdinal: args.tableOrdinal, tablesScanned: selected.length, totalTables: allTables.length,
-          emptyCount: empty.length, max, examples: empty.slice(0, 20),
+          emptyCount: empty.length, max, examples: empty,
         }));
       } else if (rule.kind === 'dateOrder') {
         const allTables = await getTables();
@@ -966,13 +968,13 @@ async function acceptance(doc, input, context = {}) {
         const unresolved = selected.filter((field) => (args.requireComplete !== false && !field.complete) || (args.requireCached !== false && !field.cached) || (args.requireListed === true && field.target && !field.listed));
         const countOk = (args.min === undefined || selected.length >= args.min) && (args.max === undefined || selected.length <= args.max);
         const passed = selected.length > 0 && countOk && unresolved.length <= (args.maxUnresolved ?? 0);
-        results.push(acceptanceResult(rule, passed ? 'passed' : selected.length ? 'failed' : 'unknown', passed ? 'Field integrity conditions passed.' : selected.length ? 'Field integrity conditions failed.' : 'No matching fields were found.', { count: selected.length, countOk, unresolved: unresolved.length, fields: unresolved.slice(0, 25) }));
+        results.push(acceptanceResult(rule, passed ? 'passed' : selected.length ? 'failed' : 'unknown', passed ? 'Field integrity conditions passed.' : selected.length ? 'Field integrity conditions failed.' : 'No matching fields were found.', { count: selected.length, countOk, unresolved: unresolved.length, fields: unresolved }));
       } else if (rule.kind === 'mediaAccessibility') {
         const exact = args.exact !== false || args.requireSamePage === true || args.requireCaptionBelow === true;
         const images = await (exact ? exactMedia() : sdkMedia());
         results.push(checkImages(rule, images, exact));
       } else if (rule.kind === 'citationCoverage') {
-        results.push(checkCitations(rule, await getFields(), await getBlocks()));
+        results.push(checkCitations(rule, await getFields(), await getBlocks(), args.requireSuperscript ? await getPackage() : undefined));
       } else if (rule.kind === 'listIntegrity') {
         const allLists = await getLists();
         const selected = allLists.filter((item) =>
@@ -1020,7 +1022,7 @@ async function acceptance(doc, input, context = {}) {
     passed,
     failed,
     unknown,
-    results: input.includeEvidence ? results : results.map(({ evidence, ...result }) => result),
+    results: results.map((rule) => projectRule(rule, input)),
   };
 }
 
@@ -1694,6 +1696,8 @@ export const readers = {
   'verse.render': render,
   'verse.relations': relations,
   'verse.repairPlan': repairPlan,
+  'verse.extractStyleProfile': async (_, input, context) => extractStyleProfile(await readPackage(context), input),
+  'verse.profileToRules': (_, input) => profileToRules(input),
   'verse.thesisPlan': (_, input) => compileThesisPlan(input),
   'verse.content': content,
   'verse.paragraphs': paragraphInventory,

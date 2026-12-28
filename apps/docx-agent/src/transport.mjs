@@ -1,8 +1,11 @@
+import { encode } from './report.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { lstat } from 'node:fs/promises';
 import { z } from 'zod';
 import { fail, problem, tools } from './contracts.mjs';
 import { runFile } from './files.mjs';
+
+export { encode };
 
 export function specifications(server = false) {
   return Object.entries(tools).map(([name, [description, input]]) => {
@@ -19,30 +22,6 @@ export function specifications(server = false) {
   });
 }
 
-// Keep ordinary responses small. Oversized payloads are never truncated before verification.
-export function encode(value, budget = 8000) {
-  const json = JSON.stringify(value);
-  if (json.length <= budget) return json;
-  const data = value.result ?? value;
-  const summary = {
-    version: value.version,
-    status: value.status,
-    ok: data.ok,
-    code: value.code,
-    message: value.message,
-    output: value.output,
-    passed: data.passed,
-    failed: data.failed,
-    unknown: data.unknown,
-    truncated: true,
-    characters: json.length,
-    keys: typeof data === 'object' && data !== null ? Object.keys(data).slice(0, 25) : undefined,
-    hint: 'Use path, pick, limit or offset; for long read values use chunk:{offset:0,version}, then echo digest at nextOffset. For an exact parameter schema, use catalog with op and param.',
-    preview: json.slice(0, Math.floor(budget / 3)),
-  };
-  return JSON.stringify(summary);
-}
-
 export async function serve(file) {
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
   const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
@@ -52,7 +31,7 @@ export async function serve(file) {
     {
       capabilities: { tools: {} },
       instructions:
-        'Read verse.overview, then locate exact anchors with verse.find. Get op details before writing. Use the file version for edit. Omit output for a preview. Supply after checks. Save to a new filename. Pass from to work on a saved result.',
+        'Read verse.overview, then locate exact anchors with verse.find. Get op details before writing. Use the file version for edit. Omit output for a preview. Supply after checks. Save to a new filename. Pass from to work on a saved result. Oversized responses include fullReportPath for the complete JSON on the server.',
     },
   );
   const generated = new Set();

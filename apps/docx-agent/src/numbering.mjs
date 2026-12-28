@@ -1,3 +1,5 @@
+import { citationNumbers, numericBrackets } from './citation-text.mjs';
+import { attr, child, children, descendants, textOf } from './package-evidence.mjs';
 import { acceptanceResult } from './acceptance-evidence.mjs';
 
 function sequence(values, { start = 1, end, contiguous }) {
@@ -14,8 +16,14 @@ function sequence(values, { start = 1, end, contiguous }) {
   return { values: unique, missing, extra, failed: Boolean(contiguous && (missing.length || extra.length)) };
 }
 
-function regions(blocks, heading = '参考文献') {
-  const at = blocks.findIndex((b) => !b.tableContext && b.text.trim() === heading);
+function regions(blocks, heading = '参考文献', headingPattern) {
+  const pattern = headingPattern && new RegExp(headingPattern, 'u');
+  const at = blocks.findIndex((b) => {
+    if (b.tableContext) return false;
+    const title = b.text.trim();
+    return pattern ? pattern.test(title) : title === heading.trim() || (heading === '参考文献' &&
+      /^(?:第?[一二三四五六七八九十百\d]+(?:章|[、.．])\s*|[（(][一二三四五六七八九十百\d]+[）)]\s*|\d+\s+)参考文献$/u.test(title));
+  });
   if (at < 0) return { body: blocks, bibliography: [], divided: false };
   const rest = blocks.slice(at + 1);
   const stop = rest.findIndex((b) => b.type === 'heading' || /^(附录|致谢|Acknowledgements)\s*/iu.test(b.text));
@@ -71,18 +79,6 @@ export function checkCaptions(rule, rows, render, images) {
     checks.some((c) => c.status === 'unknown') ? 'unknown' : 'passed', 'Checked caption sequences by chapter.', { checks });
 }
 
-function citationNumbers(text) {
-  const values = [];
-  for (const part of text.split(/[,，、;；]/u)) {
-    const match = /^\s*(\d+)(?:\s*[-–—]\s*(\d+))?\s*$/u.exec(part);
-    if (!match) return;
-    const start = Number(match[1]), end = Number(match[2] ?? match[1]);
-    if (!start || !Number.isSafeInteger(end) || start > end || values.length + end - start > 1000) return;
-    for (let i = start; i <= end; i++) values.push(i);
-  }
-  return values;
-}
-
 const compact = (text) => text.trim().replace(/\s+/gu, ' ');
 const citationKey = (match) => match?.[1]?.trim() && match[2]?.trim()
   ? compact(match[1]).toLowerCase() + '|' + match[2].trim().toLowerCase() : undefined;
@@ -101,9 +97,49 @@ function compareSources(expected, entries, complete) {
   return { status: mismatches.length ? 'failed' : 'passed', mismatches, expectedCount: wanted.size };
 }
 
-export function checkCitations(rule, fields, blocks) {
+function superscriptReader(pkg) {
+  if (!pkg || pkg.missing.length) return () => undefined;
+  const styles = pkg.parts.get('word/styles.xml');
+  const defs = new Map(children(styles, 'style').map((s) => [attr(s, 'styleId'), s]));
+  const value = (pr, name) => attr(child(pr, name), 'val');
+  const defaultStyle = [...defs.values()].find((s) => attr(s, 'type') === 'paragraph' && attr(s, 'default') === '1');
+  const defaultPr = child(child(child(styles, 'docDefaults'), 'rPrDefault'), 'rPr');
+  function inherited(id, seen = new Set()) {
+    if (!id) return;
+    if (!defs.has(id) || seen.has(id)) return 'unknown';
+    seen.add(id);
+    const style = defs.get(id);
+    return value(child(style, 'rPr'), 'vertAlign') ?? inherited(value(style, 'basedOn'), seen);
+  }
+  const paragraphs = descendants(pkg.parts.get('word/document.xml'), 'p').map((p) => {
+    let text = '';
+    const runs = [];
+    for (const r of descendants(p, 'r')) {
+      const start = text.length;
+      text += descendants(r, 't').map(textOf).join('');
+      runs.push({ start, end: text.length, props: child(r, 'rPr') });
+    }
+    return { nodeId: attr(p, 'paraId'), text, runs,
+      style: value(child(p, 'pPr'), 'pStyle') ?? attr(defaultStyle, 'styleId') };
+  });
+  return ({ text, nodeId }, start, end) => {
+    const matches = paragraphs.filter((p) => p.text === text);
+    const paragraph = matches.find((p) => p.nodeId && p.nodeId === nodeId) ?? (matches.length === 1 && matches[0]);
+    if (!paragraph) return;
+    const marks = paragraph.runs.filter((r) => r.end > start && r.start < end && r.end > r.start)
+      .map(({ props }) => value(props, 'vertAlign') ?? inherited(value(props, 'rStyle')) ??
+        inherited(paragraph.style) ?? value(defaultPr, 'vertAlign') ?? 'baseline');
+    if (marks.some((v) => v !== 'superscript' && v !== 'unknown')) return false;
+    if (marks.length && !marks.includes('unknown')) return true;
+  };
+}
+
+export function checkCitations(rule, fields, blocks, pkg) {
   const { args } = rule;
-  const { body, bibliography, divided } = regions(blocks, args.heading);
+  const { body, bibliography, divided } = regions(blocks, args.heading, args.headingPattern);
+  const ignored = [], superscript = [];
+  const excluded = (args.excludePatterns ?? []).map((pattern) => new RegExp(pattern, 'u'));
+  const inspect = args.requireSuperscript && superscriptReader(pkg);
   const citations = [], references = [], entries = [], unparsed = [];
   const gaps = new Set();
   function gap(list, id) {
@@ -162,10 +198,25 @@ export function checkCitations(rule, fields, blocks) {
     }
     mode = citations.length || references.length || unparsed.length ? 'fields' : native.length ? 'native' : 'text';
     if (mode === 'text' && divided) {
-      for (const { text, nodeId } of body) {
-        const normalized = text.replaceAll('［', '[').replaceAll('］', ']').replace(/\]\s*[-–—]\s*\[/gu, '-');
-        for (const m of normalized.matchAll(/\[([^\]]*)\]/gu)) add(citations, m[1], nodeId);
-        if (/\[\s*\d[^\]]*$/u.test(normalized)) gap(citations, nodeId);
+      for (const block of body) {
+        const { text, nodeId } = block;
+        for (const { start, end, raw, numbers } of numericBrackets(text)) {
+          const position = { nodeId, start, end };
+          if (!/\d/u.test(raw) || excluded.some((re) => re.test(raw))) {
+            ignored.push({ ...position, reason: /\d/u.test(raw) ? 'excluded' : 'non-numeric brackets' });
+            continue;
+          }
+          if (!numbers) { gap(citations, nodeId); continue; }
+          citations.push(...numbers);
+          if (inspect) {
+            const ok = inspect(block, position.start, position.end);
+            superscript.push({ ...position, status: ok === undefined ? 'unknown' : ok ? 'passed' : 'failed',
+              ...(ok === false && nodeId && { suggestedFix: { op: 'format.apply',
+                anchor: { blockId: nodeId, start: position.start, text: text.slice(position.start, position.end) },
+                args: { inline: { vertAlign: 'superscript' } } } }) });
+          }
+        }
+        if (/[\[［]\s*\d[^\]］]*$/u.test(text)) gap(citations, nodeId);
       }
       for (const { text, nodeId } of bibliography) {
         if (!text.trim()) continue;
@@ -178,6 +229,8 @@ export function checkCitations(rule, fields, blocks) {
       }
     }
   }
+  if (!divided && mode !== 'fields') return acceptanceResult(rule, 'unknown', 'Bibliography heading not found.',
+    { mode, reason: 'bibliography heading not found', nativeFields: native.map((f) => f.id) });
   const citedKeys = new Set(citations), listedKeys = new Set(), duplicates = new Set();
   for (const key of references) {
     if (listedKeys.has(key)) duplicates.add(key);
@@ -188,13 +241,17 @@ export function checkCitations(rule, fields, blocks) {
   const uncitedReferences = listed.filter((v) => !citedKeys.has(v));
   const sources = compareSources(args.sourceEntries, entries,
     divided && !gaps.has(references) && (mode === 'text' || mode === 'authorYear'));
-  const incomplete = unparsed.length || native.length || !listed.length || !cited.length || sources?.status === 'unknown';
-  const failed = duplicates.size || sources?.status === 'failed' || (!native.length && (
+  const incomplete = (args.requireSuperscript && (!superscript.length || superscript.some((s) => s.status === 'unknown'))) ||
+    unparsed.length || native.length || !listed.length || !cited.length || sources?.status === 'unknown';
+  const failed = superscript.some((s) => s.status === 'failed') || duplicates.size || sources?.status === 'failed' || (!native.length && (
     (missingReferences.length && !gaps.has(references)) ||
     (args.requireAllReferenced !== false && uncitedReferences.length && !gaps.has(citations))));
   return acceptanceResult(rule, failed ? 'failed' : incomplete ? 'unknown' : 'passed', 'Compared citations and bibliography entries.', {
     mode, citationCount: citations.length, bibliographyCount: references.length, cited, listed, missingReferences, uncitedReferences,
+    ...(args.requireAllReferenced === false && { requireAllReferenced: false }),
     duplicateReferences: [...duplicates], unparsed, nativeFields: native.map((f) => f.id),
+    ...(ignored.length && { ignored, warning: 'Skipped non-citation brackets.' }),
+    ...(inspect && { superscript, ...(mode !== 'text' && { reason: 'Superscript requires numeric text ranges.' }) }),
     ...(patterns && { patterns }), ...(sources && { sources }),
   });
 }

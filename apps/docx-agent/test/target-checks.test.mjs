@@ -32,7 +32,7 @@ test('PAGEREF uses each saved result and rejects a stale cache even for a listed
 test('Word distinguishes five displayed rows from TC fields and reports 99 against page 1', { skip: !process.env.VERSE_TEST_WORD }, async () => {
   const check = async (name, kind, args) => {
     const file = fileURLToPath(new URL(name, import.meta.url));
-    return (await runFile(file, 'read', { op: 'verse.acceptance', args: { rules: [{ id: kind, kind, args }] } })).result.results[0];
+    return (await runFile(file, 'read', { op: 'verse.acceptance', args: { evidenceMode: 'full', rules: [{ id: kind, kind, args }] } })).result.results[0];
   };
   const refs = await check('../../../.cache/verse-docx-fixtures/wrong-page.docx', 'crossReferences', { requireListed: true });
   assert.equal(refs.status, 'failed', JSON.stringify(refs));

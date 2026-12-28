@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { richCell, formatProfile, runs } from './compose-contracts.mjs';
 import { equationArgs } from './equation.mjs';
 
 const text = z.string().trim().min(1).refine((value) => !/[\r\n\t]/u.test(value), 'Use a separate block per paragraph.')
@@ -10,9 +11,16 @@ const abstract = z.strictObject({
   separator: z.enum([';', '；', ',', '，', '、']),
   keywords: z.array(text.refine((v) => !/[,，;；、]/u.test(v), 'Supply each keyword separately.')).min(1),
 });
+const format = { styleId: text.optional(), formatProfile: formatProfile.optional() };
+// Validate the visible text as a whole so a placeholder cannot straddle styled runs.
+const draftRuns = runs.refine((items) => {
+  const value = items.map((r) => r.text ?? '\uFFFC').join('');
+  return text.safeParse(value).success;
+}, 'Resolve empty text and placeholders in the draft runs.');
 const block = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('paragraph'), text }),
-  z.strictObject({ kind: z.literal('equation'), args: equationArgs.refine(
+  z.strictObject({ kind: z.literal('paragraph'), text: text.optional(), runs: draftRuns.optional(), superscriptCitations: z.boolean().optional(), ...format })
+    .refine((v) => Boolean(v.text) !== Boolean(v.runs), 'Supply text or runs.'),
+  z.strictObject({ kind: z.literal('equation'), ...format, args: equationArgs.refine(
     (args) => !args.inline && !args.target && !args.placement, 'Use an appended display equation in the draft.',
   ) }),
   z.strictObject({
@@ -20,15 +28,15 @@ const block = z.discriminatedUnion('kind', [
     src: z.string().regex(/^data:image\/(?:png|jpeg|gif);base64,[a-z0-9+/]+=*$/i, 'Supply a base64 PNG, JPEG or GIF.'),
   }),
   z.strictObject({
-    kind: z.literal('table'), caption: text, repeatHeader: z.boolean().optional(),
-    cells: z.array(z.array(text).min(1)).min(1).superRefine((rows, ctx) => {
+    kind: z.literal('table'), caption: text, ...format, repeatHeader: z.boolean().optional(), threeLine: z.boolean().optional(),
+    cells: z.array(z.array(z.union([text, richCell.extend({ runs: draftRuns })])).min(1)).min(1).superRefine((rows, ctx) => {
       rows.forEach((row, i) => {
         if (row.length !== rows[0].length) ctx.addIssue({ code: 'custom', path: [i], message: 'Unequal table row widths.' });
       });
     }),
   }),
 ]);
-const sections = z.array(z.strictObject({ heading: text, level: level.default(1), blocks: z.array(block).min(1) }))
+const sections = z.array(z.strictObject({ heading: text, ...format, level: level.default(1), blocks: z.array(block).min(1) }))
   .min(1).superRefine((rows, ctx) => {
     rows.forEach((row, i) => {
       if (row.level > (rows[i - 1]?.level ?? 0) + 1)
@@ -38,6 +46,7 @@ const sections = z.array(z.strictObject({ heading: text, level: level.default(1)
 
 export const thesisPlanSchema = z.strictObject({
   title: text,
+  superscriptCitations: z.boolean().optional(),
   abstracts: z.array(abstract).min(1),
   toc: z.strictObject({ title: text.optional(), depth: level.default(3) }).optional(),
   sections,
@@ -71,51 +80,23 @@ export async function insertToc(doc, { expectedRevision, ...input }) {
 }
 
 export function compileThesisPlan(input) {
-  const { title, abstracts, toc, sections, references, backMatter } = thesisPlanSchema.parse(input);
+  const { title, abstracts, toc, sections, references, backMatter, superscriptCitations } = thesisPlanSchema.parse(input);
   const steps = [], headings = [], paragraphs = [], tables = [], alts = [], headerTables = [], equations = [];
-  function add(op, args, bind) {
-    if (steps.length === 100) throw new z.ZodError([{
-      code: 'custom', path: [], message: 'Draft exceeds the 100-step edit limit. Defer additional material to a later edit.',
-    }]);
-    steps.push({ op, args, ...(bind && { bind }) });
-  }
+  const draft = [];
+  let inlineCount = 0;
   function paragraph(text) {
-    paragraphs.push(text);
-    add('create.paragraph', { text });
+    draft.push({ kind: 'paragraph', text });
   }
-  function heading(text, level = 1) {
+  function heading(text, level = 1, format = {}) {
     headings.push({ text, level });
-    add('create.heading', { text, level });
+    draft.push({ kind: 'heading', text, level, ...format });
   }
-  function section({ heading: title, level, blocks }) {
-    heading(title, level);
+  function section({ heading: title, level, blocks, ...format }) {
+    heading(title, level, format);
     for (const item of blocks) {
-      if (item.kind === 'paragraph') paragraph(item.text);
-      if (item.kind === 'equation') {
-        add('verse.insertEquation', item.args);
-        equations.push(item.args);
-      }
-      if (item.kind === 'figure') {
-        add('create.image', { src: item.src, alt: item.alt });
-        alts.push(item.alt);
-        paragraph(item.caption);
-      }
-      if (item.kind === 'table') {
-        paragraph(item.caption);
-        const size = { rows: item.cells.length, columns: item.cells[0].length };
-        const bind = { nodeId: steps.length + '.table.nodeId' };
-        add('create.table', size);
-        const cells = [];
-        for (const [row, values] of item.cells.entries()) for (const [column, text] of values.entries()) {
-          add('tables.setCellText', { rowIndex: row, columnIndex: column, text }, bind);
-          cells.push({ row, column, text });
-        }
-        if (item.repeatHeader) {
-          add('tables.setRowOptions', { rowIndex: 0, repeatHeader: true, allowBreakAcrossPages: false }, bind);
-          headerTables.push({ tableOrdinal: tables.length, repeatHeaderRows: [0] });
-        }
-        tables.push({ tableOrdinal: tables.length, ...size, cells });
-      }
+      if (item.kind === 'table') paragraph(item.caption);
+      draft.push(item);
+      if (item.kind === 'figure') paragraph(item.caption);
     }
   }
 
@@ -126,14 +107,75 @@ export function compileThesisPlan(input) {
     paragraph(keywordsLabel + (keywordsLabel.endsWith(':') ? ' ' : '') + keywords.join(separator));
   }
   if (toc?.title) paragraph(toc.title);
-  const firstSection = steps.length;
+  const firstSection = draft.length;
   sections.forEach(section);
   if (references) {
     heading(references.heading);
-    references.entries.forEach(paragraph);
+    for (const text of references.entries) draft.push({ kind: 'paragraph', text, superscriptCitations: false });
   }
   backMatter?.forEach(section);
-  if (toc) add('verse.insertToc', { depth: toc.depth }, { beforeHeading: firstSection + '.heading.nodeId' });
+
+  // Keep small plain drafts addressable. Batch large or formatted drafts around images and the TOC anchor.
+  const estimate = draft.reduce((n, b) => n + 1 + (b.cells ? b.cells.flat().length + Number(!!b.repeatHeader) : 0), Number(!!toc));
+  const batch = estimate > 100 || superscriptCitations || draft.some((b) =>
+    b.styleId || b.formatProfile || b.runs || b.superscriptCitations || b.threeLine || b.cells?.some((r) => r.some((c) => c.runs)));
+  const add = (op, args, bind) => steps.push({ op, args, ...(bind && { bind }) });
+  let pending = [], tocTarget;
+  function flush() {
+    if (pending.length) add('verse.compose', { blocks: pending, ...(superscriptCitations && { superscriptCitations }) });
+    pending = [];
+  }
+  for (const [index, item] of draft.entries()) {
+    const { kind, caption, ...args } = item;
+    if (kind === 'paragraph') {
+      if (item.text) paragraphs.push(item.text);
+      for (const r of item.runs ?? []) {
+        if (r.text) { if (r.text.trim()) paragraphs.push(r.text.trim()); }
+        else inlineCount++;
+      }
+    }
+    if (kind === 'equation') equations.push(item.args);
+    if (kind === 'figure') {
+      flush();
+      add('create.image', { src: item.src, alt: item.alt });
+      alts.push(item.alt);
+      continue;
+    }
+    if (kind === 'table') {
+      const tableOrdinal = tables.length;
+      const size = { rows: item.cells.length, columns: item.cells[0].length };
+      const bind = { nodeId: steps.length + '.table.nodeId' };
+      if (!batch) add('create.table', size);
+      const cells = [];
+      for (const [row, values] of item.cells.entries()) for (const [column, value] of values.entries()) {
+        const math = value.runs?.filter((r) => !r.text).length ?? 0;
+        inlineCount += math;
+        const text = value.runs ? value.runs.map((r) => r.text ?? '').join('').trim() : value;
+        if (!batch) add('tables.setCellText', { rowIndex: row, columnIndex: column, text }, bind);
+        cells.push({ row, column, ...(!math && { text }) });
+      }
+      if (item.repeatHeader ?? item.threeLine) {
+        if (!batch) add('tables.setRowOptions', { rowIndex: 0, repeatHeader: true, allowBreakAcrossPages: false }, bind);
+        headerTables.push({ tableOrdinal, repeatHeaderRows: [0] });
+      }
+      tables.push({ tableOrdinal, ...size, cells });
+      if (!batch) continue;
+    }
+    if (toc && index === firstSection) {
+      flush();
+      tocTarget = steps.length + '.heading.nodeId';
+      if (item.formatProfile || item.styleId) add('verse.compose', { blocks: [item] });
+      else add('create.heading', args);
+    } else if (batch) pending.push({ kind, ...args });
+    else if (kind === 'equation') add('verse.insertEquation', item.args);
+    else if (kind === 'paragraph') add('create.paragraph', { text: item.text });
+    else add('create.heading', args);
+  }
+  flush();
+  if (toc) add('verse.insertToc', { depth: toc.depth }, { beforeHeading: tocTarget });
+  if (steps.length > 100) throw new z.ZodError([{
+    code: 'custom', path: ['sections'], message: 'More than 100 edit steps after batching. Split the image-heavy draft.',
+  }]);
 
   const before = ['characters', 'paragraphs', 'headings', 'tables', 'images', 'comments', 'trackedChanges', 'sdtFields', 'lists']
     .map((field) => ({ op: 'verse.overview', path: 'counts.' + field, expect: field === 'paragraphs' ? 1 : 0 }));
@@ -152,12 +194,12 @@ export function compileThesisPlan(input) {
   }
   const packageRules = [];
   if (headerTables.length) packageRules.push({ id: 'repeat-headers', kind: 'tableStructure', args: { items: headerTables } });
-  if (equations.length) {
+  if (equations.length || inlineCount) {
     const alignments = new Set(equations.map(({ alignment = 'center' }) => alignment));
     packageRules.push({ id: 'native-equations', kind: 'equations', args: {
-      min: equations.length, max: equations.length,
-      requireNumbered: equations.every(({ number }) => number !== undefined),
-      ...(alignments.size === 1 && { alignment: [...alignments][0] }),
+      min: equations.length + inlineCount, max: equations.length + inlineCount,
+      requireNumbered: !inlineCount && equations.every(({ number }) => number !== undefined),
+      ...(!inlineCount && alignments.size === 1 && { alignment: [...alignments][0] }),
     } });
   }
   const savedAfter = packageRules.length

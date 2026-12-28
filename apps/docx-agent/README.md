@@ -2,7 +2,17 @@
 
 这套工具让 Agent 先定位文档中的对象，再用 SuperDoc SDK 读取、编辑和验收。规则来自调用方提供的目标、文档中的样式和实际内容。工具本身没有固定模板、字体、页边距或章节名称。
 
-## 在仓库根目录运行
+## 快速开始
+
+从任意目录用仓库绝对路径启动。下文的相对路径示例以仓库根目录为基准。将中文 JSON 写成 UTF-8 文件，传入 `@绝对路径`。每次新建请求、输出和验证文件都可放在仓库外。
+
+```powershell
+$VERSE_ROOT = 'C:\Users\27933\Desktop\versedocx'
+$cli = Join-Path $VERSE_ROOT 'apps\docx-agent\cli.mjs'
+node $cli edit --new "@$VERSE_ROOT\apps\docx-agent\examples\compose.json"
+```
+
+[混排样例](examples/compose.json) 在一个 `verse.compose` 步骤里生成标题、行内与独立原生公式、三线表、表内公式和上标数字引文。保存后重开，检查公式数量、表头和正文引文。详见[写入配方](../../skills/verse-docx-autonomy/references/repair-workflow.md)和[规则速查卡](../../skills/verse-docx-autonomy/references/acceptance-rules.md)。
 
 使用仓库的 Node.js 和 pnpm 环境。首次安装依赖可运行 `pnpm install --frozen-lockfile --filter @verse/docx-agent`。本包使用已发布的 `@superdoc/sdk@2.26.0`，可独立于前端开发服务器运行。
 
@@ -37,15 +47,17 @@ node apps/docx-agent/examples/build-thesis.mjs '组合稿.docx'
 node apps/docx-agent/cli.mjs read '组合稿.docx' '@apps/docx-agent/examples/submission.json' --full
 ```
 
-1. 按[建稿请求](examples/thesis-plan.json)提供题名、摘要、关键词和从一级开始的章节。图用内联数据和替代文字，表逐行等宽；每段单独一块。目录、文献和后置章节按需提供。空值、未填占位、跳级和超过 100 步的计划会报错。长稿先建完整骨架，后续按版本分批追加。
+1. 按[建稿请求](examples/thesis-plan.json)提供题名、摘要、关键词和从一级开始的章节。正文支持 `text` 或 `runs`，表格每行列数相同，可混用字符串与 `{"runs":[{"latex":"a_n"}]}`。图片提供来源和替代文字。`verse.thesisPlan` 把长稿及含格式样本的连续内容合并成 `verse.compose`，图片和目录单独处理。空值、未填占位、跳级和合并后仍超过 100 步的计划会报错。
 2. 用 `verse.thesisPlan` 或 Node 的 `compileThesisPlan(args)` 生成 `before/steps/after/savedAfter`。计划不是写入；保留空白前置条件，已有稿用专项修复。文件编辑带读取的版本（新建为 `new`），将 `savedAfter` 追加到 `after`，示例见[构建脚本](examples/build-thesis.mjs)。不传 `output` 只预演；发布前重开、核对版本与后置条件，失败不覆盖原件或已有输出。
 3. 实时协作在绑定句柄执行同一组 `before/steps/after`。先核实双方修订和内容，再由宿主导出该修订；以导出件的文件哈希重新读取和核验 `after + savedAfter`。对 SDK 不能直接建立复合目录的上下文，`verse.insertToc` 在首节标题前写入可见的 Word 简单目录域。该域的标题缓存不是页码证据；在导出件上用 `verse.tocRepairPlan` 的 `mode: "all"` 步骤重建链接，再终检。副本终检不会替换共享文档。
 4. 给文件 `edit` 传 `finalize: {tocPageNumbers: true}`。已有完整目录只修页码时可省略 `steps`，但仍须给出 `version` 和 `after`。程序只改目录结果内的 PAGEREF 页码缓存，最多排版三轮，复验目标标题、实际页码和文件指纹。Word 不可用、目标不唯一、域不支持或不收敛时不发布。核对 `finalization.tocPageNumbers` 的 `passes/updated/entryCount/pdf` 和最终版本。
 
 ### 公式、引文与送审判断
 
-- 在 `steps` 用 `{"op":"verse.insertEquation","args":{"latex":"x_i^2","number":"1-1"}}` 插入可编辑公式。独立段默认居中，可指定 `target/placement`；行内改传 `inline:{blockId,offset}`，不带编号或对齐。支持分式、根式、上下标和部分符号，或单个受限 `m:oMath`；不接受任意 TeX、文档片段或延迟绑定。编号是静态文本，不自动重排。重开用 `equations` 核验。
-- `citationCoverage` 检查数字区间、重复、未列和未引等问题；可传 `sourceEntries` 逐条核对给定书目，不能证明文献真实或引述准确。
+- `{"op":"verse.insertEquation","args":{"latex":"x_i^2","number":"1-1"},"bind":{"target":"0.paragraph"}}` 将可编辑公式写到第 0 步新建段落之后。独立段默认居中、首行缩进 0，行距继承样式，编号为静态文本。行内改传 `inline:{blockId,offset}`，省略 `target` 和段落设置。Temml 解析不带定界符的 LaTeX，Windows 优先用 Office 16 安装目录下的 `MML2OMML.XSL`，未发现时用 `mathml2omml`。也可提供单个受限 `m:oMath`。重开用 `equations` 核验。
+- `threeLine:true` 使用 1.5 磅顶线和底线、0.75 磅栏目线，默认重复首行。`tables.setCellContent` 支持普通矩形表整格混排，文件模式下校验副本后换表，下一步从最近一次写入回执绑定 `i.table.nodeId`。协作中批量写入与单段单元格保留可编辑内容控件，见[协作说明](../../skills/verse-docx-autonomy/references/live-collab.md)。
+- `verse.extractStyleProfile` 导出段落和表格样本、样式、节及页眉页脚关系。本地 CLI 可用 `templatePath` 生成采用末节设置的空白母版。`verse.profileToRules` 离线生成带来源哈希的固定规则，新文件独占创建。按母版建单节新稿时传入 `sectionMode:"template"`，将末节页边距映射到新稿第 0 节。默认按原节号生成全部页边距规则。通过 `edit.profilePath` 或 `verse.thesisPlan.args.profilePath` 加载样本，用 `formatProfile` 引用名称或直接传格式属性。母版可能保留原页眉页脚文字。
+- `citationCoverage` 默认要求每条书目都被引用，识别带编号的“参考文献”。用 `headingPattern` 自定义标题，`excludePatterns` 排除数学区间，`requireSuperscript:true` 在保存包检查数字文本引文上标。`sourceEntries` 可核对给定书目，来源真实性另核。
 - `paginationLayout` 检查实际跨页和分节起止页；`repeatHeaderWhenSplit` 交叉核对 Word 与文档包的表头配置，不能证明每页视觉效果。续表题名、图片文字和附件需人工复核。
 - 按[阶段清单](examples/submission.json)替换规范与材料。用 `verse.submissionCheck` 区分 `requiredRules`、建议项与 `manualChecks`。阶段遗漏、必检缺失、来源冲突、必检失败或未知均不能通过自动检查。盲审用 `blindReview.identities` 提供已知身份线索并检查占位和扫描缺口。示例署名稿的 `automatedOk: true` 只表示自动检查通过；仍有人工项时 `ok: false`，不能据此宣称已可提交。
 
@@ -58,7 +70,7 @@ node apps/docx-agent/cli.mjs read '组合稿.docx' '@apps/docx-agent/examples/su
 | `audit` | `docx_audit` | 在同一文档版本下批量比较值，默认只返回异常项 |
 | `edit` | `docx_edit` | 执行有顺序的操作，检查修改结果，文件模式可预演或另存 |
 
-操作目录取自当前 SDK 描述、文档能力和绑定句柄上的方法。先用 `{"search":"format","mode":"write"}`，再用 `{"op":"format.apply"}`，必要时请求 `{"op":"format.apply","param":"inline","path":"parameter.schema.properties.fontSize"}`。原生参数名后的 `!` 表示必填。会话、文件路径、预演和版本由外层管理。图片源使用内联 `data:image/`，模板源使用 `base64`。
+不传 `search` 时，`operations` 按 `read/write` 列出当前可用名称。若按前缀压缩，按 `operationFormat` 拼接前缀与每个后缀。用 `{"op":"format.apply"}` 查原生参数的 `parameters.properties` 和 `required`，用 `{"op":"format.apply","param":"inline","path":"parameter.schema.properties.fontSize"}` 查单项。支持格式样本的创建操作另给 `withFormatProfile`。本地 CLI 可直接传入图片 `src` 和模板 `source` 的绝对路径。MCP、`runFile` 和绑定会话使用内联 `data:image/` 或模板 `base64`。
 
 读操作支持 `path` 和 `pick`。例如以下请求只提取表格 ID 和顺序。
 
@@ -71,7 +83,7 @@ node apps/docx-agent/cli.mjs read '组合稿.docx' '@apps/docx-agent/examples/su
 }
 ```
 
-路径使用点号分层，数字从 0 开始，`*` 遍历数组。单次视图默认返回 10 项，最多 100 项。将 `next` 传入下一次的 `args.offset`。CLI 和 MCP 默认把超过 8,000 个字符的响应换成带 `truncated` 的摘要。此时缩小路径、字段或窗口，CLI 也可在请求后加 `--full`。验收始终在输出裁剪之前计算。
+路径使用点号分层，数字从 0 开始，`*` 遍历数组。分页视图默认返回 10 项，最多 100 项，`next` 是下一次的 `args.offset`。超过 8,000 个字符时，CLI 和 MCP 把完整响应写到运行主机的独立临时目录，返回结构化摘要和 `fullReportPath`。文件可能含原稿，按保密要求清理。落盘失败时检查 `reportError`。CLI 的 `--full` 只取消传输预算。
 
 ## 按问题取得证据
 
@@ -97,7 +109,7 @@ node apps/docx-agent/cli.mjs read '组合稿.docx' '@apps/docx-agent/examples/su
 | `verse.captions` | `label`、`exact` | 返回题注标签、复合编号文本、题注段落、图片候选和可选精确页码。编号保留 `3-1` 这类原始文本 |
 | `verse.toc` | `exact`、`includeEntries` | 返回目录配置、目录项、显示页码和可选的正文目标页，避免 Agent 解析目录域的原始指令 |
 | `verse.crossReferences` | `types`、`exact` | 返回 REF、PAGEREF 和 NOTEREF 的目标、缓存值、书签解析和可选页码比较 |
-| `verse.acceptance` | `rules`、`includeEvidence` | 执行调用方定义的模板无关验收规则，返回 `passed`、`failed`、`unknown` 和可回读证据 |
+| `verse.acceptance` | `rules`、`evidenceMode`、`debug`、`includeEvidence` | 先用完整证据判断，再按选项返回问题与样本、计数或全部行 |
 | `verse.paragraphRepairPlan` | `text`、`regex`、`styleId`、`where`、`patch` | 根据段落文本、样式或属性条件生成 `styles.paragraph.*` 和 `format.paragraph.*` SDK 步骤，不修改文档 |
 | `verse.mediaRepairPlan` | `exact`、`onlyMissing`、`altFrom`、`descriptions` | 根据题注或调用方提供的描述生成 `images.setAltText` 步骤，返回已跳过图片和生成依据 |
 | `verse.captionRepairPlan` | `label`、`text`、`where`、`patch.text` | 根据题注标签或文本生成带原描述和段落锚点的 replace 步骤，保留题注地址和原始编号证据 |
@@ -336,6 +348,6 @@ pnpm --filter @verse/docx-agent test
 node examples/thesis/verify-opening-report.mjs input.docx examples/thesis/school-a.profile.json profile.result.json
 ```
 
-`read` 退出 0 表示调用成功。验收时查看 `result.ok`、`failed` 和 `unknown`。可用 `path: "results.0.evidence"` 定位单项证据，或在 CLI 请求后加 `--full`。MCP 大结果从 `chunk: {offset: 0, version}` 开始读取，后续请求保留 `digest`，将 `nextOffset` 传给 `offset`。依次拼接 `text` 再解析 JSON。版本或摘要改变时从头读取。
+`read` 退出 0 表示调用成功。验收时查看 `result.ok`、`failed` 和 `unknown`。`evidenceMode` 默认 `failures`，保留问题行和每组前两条成功样本。`summary` 返回计数，`full` 返回全部行，`debug:true` 附排版属性来源。`includeEvidence:false` 省略证据。用 `path:"results.0.evidence"` 可查看原始行序。`typography.text` 默认为去掉首尾空白后的精确匹配，`match` 也可选 `includes` 或 `startsWith`。已定位的部分错误会提供 `suggestedFix` 供复核。
 
 专项修复计划把 `steps` 传给 `edit`，每批最多 100 步。段落修复在同一版本内用 `next` 浏览，每批写后从偏移 0 重算，将上一批的 `signature` 传给 `previousSignature`。遇到 `NO_PROGRESS` 时停止并检查回读结果。核对目标、相邻段落、分节、列表和 `saveDifferences`。图片说明优先采用调用方提供的描述，题注需核对完整题名、编号及 SEQ 域。协作发生冲突时，核对已同步步骤后仅重建剩余操作，由宿主导出同修订的隔离副本进行文件和页级终检。

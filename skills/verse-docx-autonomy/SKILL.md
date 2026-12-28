@@ -1,41 +1,38 @@
 ---
 name: verse-docx-autonomy
-description: 使用 Verse DOCX Agent 在本地文件或实时协作文档中建稿、编辑、修复和验收 Word 论文。适用于按学校和送审阶段检查格式、目录页码、公式、引文、盲审信息以及需要 Word 精确分页或 SDK 原生操作的任务。
+description: 使用 Verse DOCX Agent 在本地文件或实时协作文档中建稿、编辑、修复和验收 Word 论文。适用于复用参考 DOCX 格式、批量写入原生公式和三线表、校对引文、精确分页及送审。
 metadata:
   short-description: 论文建稿、协作修复和 Word 逐项验收
 ---
 
 # Verse DOCX 自主操作
 
-从含有 `apps/docx-agent/cli.mjs` 的仓库根目录执行。已安装的技能只提供说明，代码与样例在仓库中。缺依赖时用 `pnpm install --frozen-lockfile --filter @verse/docx-agent`。Node 入口为 `apps/docx-agent/src/index.mjs`。保留用户原稿，用新路径交付。
+## 从任意工作目录开始
 
-## 选择流程
-
-- **新建论文**：按 `apps/docx-agent/examples/thesis-plan.json` 准备调用方给出的题名、摘要、关键词、章节、图表、公式和文献，不编造材料。用 `verse.thesisPlan` 或 `compileThesisPlan(args)` 取得计划；核对层级、空白前置条件、占位和总步数。按[写入流程](references/repair-workflow.md)执行。运行 `node apps/docx-agent/examples/build-thesis.mjs` 预演合成稿；加未占用的输出路径才会执行 Word 终检并保存样例。
-- **已有稿**：读取版本后定位目标，优先沿用已观察到的样式、编号、节与锚点；用专项计划修改，不套用空白起稿计划。只有目标或要求无法从材料推断时才询问。
-- **协作**：用宿主的 `bindDocument` 绑定当前句柄，照常走 SDK 写入、同步与结构复查，不因协作跳过操作。让宿主从已确认修订导出副本，另记文件哈希，完成保存态和 Word 检查。修订变化后重新取证，不以旧副本代表新修订。
-- **送审**：按[规则说明](references/acceptance-rules.md)核对学校、专业、规范版本、条款与阶段。示例不是正式要求，不推定字体、标题名、纸张或固定模板。
-
-## 先取证再修改
+安装时确定仓库路径。输入、输出和临时 JSON 用仓库外的绝对路径。保留原稿，输出用未占用的新文件名。PowerShell 的中文请求先写成 UTF-8，再用 `@文件` 传入，避免 `echo` 管道转码。
 
 ```powershell
-'{"op":"verse.overview"}' | node apps/docx-agent/cli.mjs read input.docx -
-'{"op":"verse.acceptance","param":"rules.tableStructure"}' | node apps/docx-agent/cli.mjs catalog input.docx -
+$VERSE_ROOT = 'C:\Users\27933\Desktop\versedocx'
+$cli = Join-Path $VERSE_ROOT 'apps\docx-agent\cli.mjs'
+$work = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))).FullName
+$inputDoc = 'D:\论文\原稿.docx'
+$request = Join-Path $work 'read.json'
+[IO.File]::WriteAllText($request, '{"op":"verse.overview"}', [Text.UTF8Encoding]::new($false))
+node $cli read $inputDoc "@$request"
+node $cli catalog $inputDoc
 ```
 
-1. 保留返回的 `version`。从 `verse.overview` 开始；用 `verse.content`、`verse.paragraphs`、`verse.tables` 取得块 ID、完整段落、表格坐标和单元格覆盖情况。按需展开，优先使用结构化证据而非截图或 XML 转储。
-2. 用 `verse.lists` 核对列表序列、层级和标记；用 `verse.sections` 检查页边距、分栏、页眉页脚与节范围。域、题注、引用和链接按需读取 `verse.fields`、`verse.captions`、`verse.references`、`verse.crossReferences`、`verse.toc`、`verse.media` 和 `verse.relations`。
-3. 使用 `catalog` 核对当前参数和能力。修复前确认共享影响；以版本、前置条件、写入步骤和后置条件执行 `edit`。文件先不带 `output` 预演，保存后重开，核对目标、未授权相邻内容和保存差异。失败时检查已完成前缀，禁止仅更换版本号重放。
-4. 按同一版本逐条报告 `passed/failed/unknown`、冲突、必检缺项、建议项、扫描缺口和人工项。只有证据齐全且满足条件才能判通过。命令成功、保存成功和 `automatedOk` 都不等于可提交。给出产物、版本、证据路径及未决事项，不泄露盲审身份原文。
+缺依赖时用 `pnpm --dir "$VERSE_ROOT" install --frozen-lockfile --filter @verse/docx-agent`。`catalog` 按读写列出操作，查参数传 `{"op":"format.apply"}`，查单条规则传 `{"op":"verse.acceptance","param":"rules.typography"}`。超限时直接读取 `fullReportPath` 指向的完整 JSON。文件在运行 CLI 或 MCP 的主机上，可能包含原文，按稿件的保密要求处理。
 
-## 回归
+## 按任务选入口
 
-修改本工具或技能后，按仓库 `apps/docx-agent/README.md` 准备合成样例，运行受影响测试。有实际稿件时在副本上验证，保留结果摘要、技能来源和报告的绝对路径。
+- **草稿或 Markdown 起稿**　将标题、段落、公式和表格映射成 `verse.compose` 的 `blocks`，行内公式用 `runs`。有摘要、图题、目录和文献时按 `apps/docx-agent/examples/thesis-plan.json` 提交 `verse.thesisPlan`。只采纳用户提供的内容。下方命令可直接预演混排样例。
+- **套用参考稿**　先用 `verse.extractStyleProfile` 导出命名样本和空白母版，再用 `verse.profileToRules` 固定规则，在母版新副本中按样本名建稿。见[写入配方](references/repair-workflow.md)。
+- **改现有稿**　记下 `verse.overview` 的 `version`。用 `verse.find`、`verse.paragraphs`、`verse.tables`、`verse.sections` 定位目标。按[写入配方](references/repair-workflow.md)处理三线表、公式、图片和跨步骤引用。提交 `edit` 前核对影响范围，预演时省略 `output`。保存后重开复查目标、相邻内容和 `saveDifferences`。
+- **验收**　编辑前按[规则速查卡](references/acceptance-rules.md)固定条件，针对同一文件版本执行。只有 `result.ok === true`、`failed` 和 `unknown` 为零或不存在、`missingRules` 为空、`stageMissing` 未置位且人工项均有确认记录时才报告通过。其余情况列出未决项、版本和证据路径。
 
 ```powershell
-node --check apps/docx-agent/src/contracts.mjs
-node --check apps/docx-agent/src/views.mjs
-pnpm --filter @verse/docx-agent test
-$codexRoot = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
-python -X utf8 -B (Join-Path $codexRoot 'skills/.system/skill-creator/scripts/quick_validate.py') skills/verse-docx-autonomy
+node $cli edit --new "@$VERSE_ROOT\apps\docx-agent\examples\compose.json"
 ```
+
+多人实时协作读[协作与恢复](references/live-collab.md)。多来源规范、分阶段送审和盲审读[送审](references/submission.md)。维护工具时按 `apps/docx-agent/README.md` 准备样本并运行受影响的测试，用真实稿副本复核。

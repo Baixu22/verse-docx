@@ -83,6 +83,7 @@ test('bounded retries discard partial results on a lost renderer or oscillating 
 
 const finalize = { tocPageNumbers: true };
 const exactTOC = { op: 'verse.acceptance', args: {
+  evidenceMode: 'full',
   rules: [{ id: 'toc', kind: 'toc', args: { required: true, minEntries: 9, verifyPageTargets: true } }],
 } };
 const after = [{ ...exactTOC, path: 'ok', expect: true }];

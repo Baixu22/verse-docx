@@ -1,26 +1,39 @@
-# 验收规则与送审清单
+# 高频验收规则速查卡
 
-## 规范和版本
+将下列请求保存为 UTF-8 文件，用 `node $cli read $inputDoc "@$work\check.json"` 执行。复制适用的规则，按真实规范填写。每条 `id` 唯一，编辑前固定 `args`，验收条件不可绑定写入回执。
 
-单组规则用 `verse.acceptance`，传 `rules` 和 `includeEvidence:true`。每条提供唯一 `id`、`kind`、`args` 和可选 `severity`。逐条核对，不以命令返回码代替结果。查契约用 `catalog` 的 `{"op":"verse.acceptance","param":"rules"}`，再查 `rules.tableLabels` 等。未知键、冲突选择器、错误上下界和无效正则是输入错误，修正输入，不删条件。编辑前固定规则，不用回执动态绑定。
-
-多来源送审用 `verse.submissionCheck`。复制仓库 `apps/docx-agent/examples/submission.json` 到工作目录，按真实材料填写学校、专业、阶段、来源、版次、条款与适用阶段。不同来源对同一事项用相同 ID。逐阶段提供非空 `requiredRules` 和必要的 `manualChecks`。读取示例：
-
-```powershell
-node apps/docx-agent/cli.mjs read input.docx '@submission.json' --full
-node examples/thesis/verify-opening-report.mjs input.docx examples/thesis/school-a.profile.json profile.result.json
+```json
+{
+  "op": "verse.acceptance",
+  "args": {
+    "evidenceMode": "failures",
+    "rules": [
+      {"id":"title","kind":"typography","args":{"text":"研究背景","match":"equals","properties":{"eastAsia":"黑体"}}},
+      {"id":"body","kind":"typography","args":{"styleId":"BodyText","properties":{"eastAsia":"宋体","ascii":"Times New Roman","line":360,"lineRule":"auto","firstLineChars":200}}},
+      {"id":"cite","kind":"citationCoverage","args":{"heading":"参考文献","requireAllReferenced":true,"requireSuperscript":true,"excludePatterns":["^\\[0,1\\]$"]}},
+      {"id":"math","kind":"equations","args":{"min":3,"max":3}},
+      {"id":"table","kind":"tableStructure","args":{"items":[{"tableOrdinal":0,"rows":2,"columns":2,"repeatHeaderRows":[0],"cells":[{"row":0,"column":0,"text":"名称"}]}]}},
+      {"id":"margin","kind":"sectionGeometry","args":{"margins":[{"sectionIndex":0,"left":1.25,"right":1}]}},
+      {"id":"order","kind":"outline","args":{"items":[{"text":"研究背景","level":1}],"order":"subsequence"}}
+    ]
+  }
+}
 ```
 
-第二条适用于传统规则集或配置，输出选未占用路径；退出码 2 表示已生成报告但未通过。Node 可用 `compileProfile`、`verifyProfile`。核对文件版本、`provenance`、`conflicts`、`missingRules`、`stageMissing` 和 `unresolved`。阶段缺失、空必检、同项规范冲突、缺结果、必检失败或未知均不能自动通过。所有错误级规则都列入 `required`，提醒单列 `advisory`，不用建议项替代必检。即使 `automatedOk:true`，仍有人工项时 `ok:false`；保留人工项并另记审阅结论。
+| 检查 | 参数与判读 |
+| --- | --- |
+| 标题与样式 | `text` 默认去掉首尾空白后精确匹配。前缀用 `startsWith`，子串用 `includes`。同名段落用 `styleId` 或 `nodeIds:["7CC50DB4"]` 区分，后者是保存包的 `w14:paraId`。多个条件取交集。 |
+| 字体 | 纯中文标题按 `eastAsia` 检查字体，`fontSizePt:12` 表示 12 磅。每个文字片段按实际字符检查字体，不适用的属性列入 `notApplicable`。主题字体从与文档关联的主题和语言设置解析。缺少适用字体的证据会记为 `missing`。 |
+| 行距与缩进 | `lineRule:"auto"` 每行 240，`line:360` 为 1.5 倍行距。`exact/atLeast` 和 `left/firstLine` 用 twip，20 twip 为 1 磅。`firstLineChars:200` 为两字符，不能同时断言 `firstLine`。 |
+| 引文 | `requireAllReferenced` 默认 `true`，每条书目都须被引用。默认标题也识别“一、参考文献”。自定义标题用完整 `heading`，或改用 `headingPattern:"^文献目录"`。找不到标题时查 `reason`。`[注]` 等记入 `ignored` 并给警告，数字区间用 `excludePatterns` 排除。`requireSuperscript` 逐段检查数字文本引用覆盖的所有文字片段，需保存件。 |
+| 书目 | `sourceEntries` 逐条核对 `{key,text}`，数字键对应去掉编号的条目。`style:"authorYear"` 使用 `姓\|年份` 键，自定义正则第 1、2 组捕获姓与年。来源真实性需另核。 |
+| 原生公式 | `equations` 统计正文及表内的 `m:oMath`。全为独立公式时可加 `alignment:"center"`、`requireNumbered:true` 和 `numberPattern`。混有行内公式时不要把独立段编号要求施加到全部公式。 |
+| 表格与节 | 表、行、列、节从 0 起。`repeatHeaderRows:[0]` 查保存定义。`dateOrder` 行范围包含两端，排除表头。页边距按英寸，允许半个 twip 的舍入。 |
+| 正文与大纲 | `requiredText` 跨文档查禁用词时用 `scope:"document"` 且不限定 `regions`。`outline.order` 取 `any/subsequence/exact`。`paragraphFormat.items` 中选择条件用于筛选，需断言的属性放进 `properties`。 |
+| 分页 | `layout` 是估算。Windows 桌面 Word 的 `pagination`、`paginationLayout` 提供真实分页，物理页从 1 起。`repeatHeaderWhenSplit:true` 交叉检查跨页与表头定义，逐页视觉效果另查。 |
 
-## 选规则和取证
+## 读报告
 
-- **盲审**：署名和匿名稿分开。用 `blindReview`，传已知姓名、学号、邮箱等 `identities`，可加 `placeholderPatterns`。查保存包中正文、页眉页脚、注释、批注、属性、身份标记和占位符。报告命中位置及 `coverage` 缺口，不复述敏感词；图片、嵌入文件和间接身份线索需人工复核。
-- **文本与大纲**：`requiredText` 按块统计不重叠的字面或 Unicode 正则命中；正则必须消耗文本，`unit:"blocks"` 统计命中块。全稿排除用 `scope:"document"` 且不限定 `regions`，`extracted` 只查 SDK 正文。`abstract` 用唯一标题和关键词标签界定区间，指定字数单位、分隔符和关键词数。`outline.order` 可取 `any/subsequence/exact`，每项消耗一个标题；旧参数 `exactOrder:true` 要求整个大纲一致。`counts` 给 SDK 计数字段及期望或上下界。
-- **表格**：表序号、行、列从 0 起。`tableLabels` 共享与单项范围必须一致；用 `value` 或 `tableStructure.items[].cells[].text` 验证具体值。`emptyCells` 仅限制空单元格数量。`dateOrder` 在包含两端的行范围内每行只允许一个有效中文年月日，按非递减顺序排列；显式排除表头和尾行。
-- **格式与页面**：`paragraphFormat.items` 的 `text/styleId/type/where` 在计数前筛选，断言写入 `properties`，避免过滤掉违规项。用 `listIntegrity` 检查列表层级、顺序与标记。`sectionGeometry` 的长度按英寸，允许半个 twip 的存储舍入，列数和开关精确比较。`typography` 区分中西文字体、固定或最小行距的 twip 与自动行距的 1/240 行、缩进的 twip 与百分之一字符。`runningStories` 按零起始节号查默认、首页和偶数页定义、关联方式与页码重启。未解析主题字体不能判通过。
-- **引文与公式**：`numbering` 检查正文或书目序列。`citationCoverage` 检查数字区间、重复书目键、缺项及未引项。作者年份模式 `style:"authorYear"` 自定义正则第 1、2 组捕获姓和年。`sourceEntries` 给完整 `{key,text}` 清单；数字键配不含编号的条目，`姓|年份` 配完整条目。比对不能证明来源真实。检查未解析条目和原生域。`equations` 验证 OMML 数量、对齐与同段或下一段的编号；用 `requireNumbered` 和 `numberPattern` 指定格式，不判数学正确性。
-- **真实分页**：`layout` 仅估算。精确证据用 `pagination` 与 `paginationLayout` 结合使用。表序号、节序号从 0 起，物理页从 1 起。用 `spansPages` 验证是否跨页，`repeatHeaderWhenSplit:true` 对跨页表交叉核对 Word 与文档包的连续表头配置。用 `tableStructure.items` 的 `repeatHeaderRows:[0]` 单独检查存储定义。续表标签可用 `captions` 的 `{"exact":false,"items":[{"prefix":"续表","start":1,"end":1,"contiguous":true}]}`。定义和标签不证明逐页实际展示。结合 `imageAnchors` 和 `mediaAccessibility` 核对替代文字、图题同页和相对位置。
-- **目录和域**：`toc` 检查目录存在、条目、显示页与目标映射。`crossReferences` 与 `fieldIntegrity` 检查目标、缓存和完整性。`verse.fields` 的 `coverage.projected` 表示投影数；文本框重叠投影时 `distinctCandidates` 不是已证实的域总数。
+默认 `failures` 保留问题行和每组前两条成功样本。`summary` 只看计数，`full` 保留全部行，`debug:true` 附排版属性来源。`includeEvidence:false` 省略证据。`unknown` 表示证据不足，查 `reason`、`missing` 和覆盖缺口。若有 `suggestedFix`，先核对当前版本、位置和作用范围，再作为候选步骤执行，并重跑同一组规则。
 
-证据检查应覆盖完整清单，不能只看预览。缺页、缺 Word、未解析投影或无法定位的来源是 `unknown`，不是零或通过。已有确定反例时保留失败结论。
+超限摘要的 `rules` 先列规则状态、计数和最多三条例外。完整请求结果在 `fullReportPath`。若需要所有成功行，请在请求中先选 `full`。一组检查的样本数量不会影响验收结果。

@@ -1,0 +1,37 @@
+{
+  "version": "new",
+  "steps": [
+    {
+      "op": "verse.compose",
+      "args": {
+        "superscriptCitations": true,
+        "blocks": [
+          { "kind": "heading", "level": 1, "text": "数列求和" },
+          { "kind": "paragraph", "runs": [{ "text": "设数列" }, { "latex": "a_1, a_2, \\dots, a_n" }, { "text": "满足下式。" }] },
+          { "kind": "paragraph", "text": "求和方法见文献[1]。" },
+          { "kind": "equation", "args": { "latex": "\\sum_{i=1}^n i = \\frac{n(n+1)}{2}", "number": "1-1", "spacing": { "line": 360, "lineRule": "auto" } } },
+          { "kind": "table", "threeLine": true, "cells": [
+            ["名称", "表达式"],
+            ["通项", { "runs": [{ "latex": "a_n=n" }] }]
+          ] },
+          { "kind": "heading", "level": 1, "text": "一、参考文献" },
+          { "kind": "paragraph", "text": "[1] 示例条目，仅用于验证引文格式。" }
+        ]
+      }
+    }
+  ],
+  "after": [
+    {
+      "op": "verse.acceptance",
+      "args": {
+        "rules": [
+          { "id": "math", "kind": "equations", "args": { "min": 3, "max": 3 } },
+          { "id": "table", "kind": "tableStructure", "args": { "items": [{ "tableOrdinal": 0, "rows": 2, "columns": 2, "repeatHeaderRows": [0] }] } },
+          { "id": "cite", "kind": "citationCoverage", "args": { "requireAllReferenced": true, "requireSuperscript": true } }
+        ]
+      },
+      "path": "ok",
+      "expect": true
+    }
+  ]
+}

@@ -64,11 +64,22 @@ const sectionCheck = (shape) => many(z.strictObject({ sectionIndex: index, ...sh
 // This registry is shared by validation and per-kind catalog discovery. Keep selector aliases exclusive:
 // providing two different sets must never silently discard one of them.
 export const ruleArgs = {
-  typography: z.strictObject({ text, properties: z.strictObject({
-    ascii: text.optional(), eastAsia: text.optional(), hAnsi: text.optional(),
-    line: positive.optional(), lineRule: z.enum(['auto', 'exact', 'atLeast']).optional(),
-    firstLine: index.optional(), firstLineChars: index.optional(), left: z.int().optional(),
-  }).refine((v) => Object.keys(v).length > 0, 'Specify typography properties.') }),
+  typography: z.strictObject({
+    text: text.trim().min(1).optional(), styleId: text.optional(),
+    nodeIds: many(text).optional().describe('Stored paragraph IDs (w14:paraId). Every requested ID must be found.'),
+    match: z.enum(['equals', 'startsWith', 'includes']).optional().describe('Trim both strings. Default: equals.'),
+    properties: z.strictObject({
+      ascii: text.optional(), eastAsia: text.optional(), hAnsi: text.optional(),
+      fontSizePt: z.number().positive().multipleOf(0.5).optional().describe('Word font size in points (w:sz is stored in half points).'),
+      line: positive.optional().describe('auto: 240 per line (360 = 1.5 lines). exact/atLeast: twips (20 per pt).'),
+      lineRule: z.enum(['auto', 'exact', 'atLeast']).optional(),
+      firstLine: index.optional().describe('Twips. Mutually exclusive with firstLineChars.'),
+      firstLineChars: index.optional().describe('Hundredths of a character (200 = 2 characters). Supersedes firstLine.'),
+      left: z.int().optional().describe('Twips (20 per pt).'),
+    }).refine((v) => Object.keys(v).length > 0, 'Specify typography properties.')
+      .refine((v) => v.firstLine == null || v.firstLineChars == null, 'Choose firstLine or firstLineChars.'),
+  }).refine((v) => !!(v.text || v.styleId || v.nodeIds) && (!v.match || !!v.text),
+    'Select text, styleId or nodeIds. match requires text.'),
   runningStories: z.strictObject({ items: many(z.strictObject({ sectionIndex: index, area: z.enum(['header', 'footer']),
     variant: z.enum(['first', 'even', 'default']), first: flag, evenOdd: flag, restart: flag, start: index.optional(),
     format: text.optional(), linked: flag, active: flag, text: z.string().optional(), pageField: flag, linkMode: z.enum(['linked', 'own', 'inherited-default']).optional(),
@@ -151,18 +162,26 @@ export const ruleArgs = {
     .refine(validBounds, 'Invalid field count range.'),
   mediaAccessibility: z.strictObject({ ...images, exact: flag, requireAlt: flag }),
   citationCoverage: z.strictObject({
-    heading: text.optional(), targetPattern: regex.optional(), bibliographyPattern: regex.optional(), requireAllReferenced: flag,
+    heading: text.optional().describe('Trimmed title. Default: 参考文献, optionally numbered.'),
+    headingPattern: regex.optional().describe('Unicode regex applied to the trimmed heading instead of heading.'),
+    excludePatterns: many(regex).optional().describe('Numeric style: skip matching bracketed strings such as ^\\[0,1\\]$.'),
+    requireSuperscript: flag.describe('Verify superscript on every numeric citation in stored Word runs.'),
+    targetPattern: regex.optional(), bibliographyPattern: regex.optional(),
+    requireAllReferenced: flag.describe('Default true: every bibliography item must be cited.'),
     style: z.enum(['numeric', 'authorYear']).optional(),
     sourceEntries: many(z.strictObject({
       key: z.union([positive, z.string().trim().min(1)]), text: z.string().trim().min(1),
     })).optional().describe('Complete expected bibliography. Numeric key and text without [n], or surname|year and full author-year entry. Compares whitespace-normalized text, not authenticity.'),
     authorYearCitationPattern: regex.optional().describe('Author-year mode. Capture surname in group 1 and year in group 2.'),
     authorYearEntryPattern: regex.optional().describe('Author-year mode. Capture first-author surname in group 1 and year in group 2.'),
-  }).refine(({ sourceEntries = [], style }) => {
-    const keys = sourceEntries.map(({ key }) => typeof key === 'string' ? key.toLowerCase() : key);
-    return new Set(keys).size === keys.length && keys.every((key) => style === 'authorYear'
-      ? typeof key === 'string' && /^[^|]+\|[^|]+$/u.test(key) : typeof key === 'number');
-  }, 'Provide unique source keys matching the selected style.'),
+  }).refine((v) => !v.heading || !v.headingPattern, 'Choose heading or headingPattern.')
+    .refine((v) => v.style !== 'authorYear' || (!v.requireSuperscript && !v.excludePatterns),
+      'Superscript and bracket exclusions apply to numeric citations.')
+    .refine(({ sourceEntries = [], style }) => {
+      const keys = sourceEntries.map(({ key }) => typeof key === 'string' ? key.toLowerCase() : key);
+      return new Set(keys).size === keys.length && keys.every((key) => style === 'authorYear'
+        ? typeof key === 'string' && /^[^|]+\|[^|]+$/u.test(key) : typeof key === 'number');
+    }, 'Provide unique source keys matching the selected style.'),
   listIntegrity: z.strictObject({
     listId: text.optional(), ...list, minItems: index.optional(), maxItems: index.optional(), requireContiguousLevels: flag,
     items: shorthand(z.strictObject({ text: text.optional(), regex: flag, ...list, marker: text.optional() })

@@ -223,6 +223,20 @@ export const views = {
     'Build a compact graph of document relationships and report unresolved targets for fields, references, captions, contents, citations, links and media.',
     z.strictObject({ ...pagination, kind: id.optional(), includeData: z.boolean().default(true) }),
   ],
+  'verse.extractStyleProfile': [
+    'Extract named paragraph and table properties and section settings from a saved reference DOCX. Local CLI can write profilePath and templatePath.',
+    z.strictObject({ samples: z.record(id, z.strictObject({
+      text: id.optional(), nodeId: id.optional(), styleId: id.optional(), tableOrdinal: index.optional(),
+      occurrence: index.optional(), runIndex: index.optional(),
+    }).refine((s) => s.tableOrdinal != null ? !s.text && !s.nodeId && !s.styleId && s.occurrence == null :
+      !!(s.text || s.nodeId || s.styleId), 'Select a paragraph or tableOrdinal.')).refine((s) => Object.keys(s).length > 0) }),
+  ],
+  'verse.profileToRules': [
+    'Compile stored profile samples and margins into fixed acceptance rules. Local CLI also accepts profilePath and rulesPath.',
+    z.strictObject({ profile: object, includeKinds: z.array(z.enum(['typography', 'sectionGeometry'])).min(1).optional(),
+      sectionMode: z.enum(['all', 'template']).optional().describe('Default all. For a generated blank template, map the final source section to section 0.'),
+      targets: z.record(id, z.strictObject({ text: id.optional(), styleId: id.optional(), nodeIds: z.array(id).min(1).optional() })).optional() }),
+  ],
   'verse.thesisPlan': [
     'Plan a blank thesis from supplied content. Submit before, steps, after with version to edit; for file edits append savedAfter to after. Verify pagination separately.',
     thesisPlanSchema,
@@ -360,6 +374,9 @@ export const views = {
     z.strictObject({
       rules: acceptanceRules,
       includeEvidence: z.boolean().default(true),
+      evidenceMode: z.enum(['failures', 'summary', 'full']).default('failures')
+        .describe('Failures keeps all problem rows and two successful samples. Summary returns counts. Full keeps all rows.'),
+      debug: z.boolean().default(false).describe('Include per-run property sources.'),
     }),
   ],
   'verse.submissionCheck': [

@@ -32,16 +32,23 @@ test('catalog follows current document capabilities, distinguishes modes and hid
   const { doc, run } = await handle(t, '1-01-bold-italic');
   const caps = await doc.capabilities.get({});
   const { result } = await run('catalog');
+  assert.ok(result.operations.write.includes('tables.setCellContent'));
   const native = Object.values(caps.operations).filter((o) => o.available).length;
   const { result: extensions } = await run('catalog', { search: 'verse.', mode: 'write' });
   assert.equal(result.groups.verse.write, extensions.total);
-  assert.equal(result.total - result.groups.verse.read - result.groups.verse.write, native);
+  assert.equal(result.total - result.groups.verse.read - result.groups.verse.write, native + 1);
   const {
     result: { items },
   } = await run('catalog', { search: 'tables.setCellText', mode: 'write' });
   assert.equal(items[0].op, 'tables.setCellText');
   const spec = (await run('catalog', { op: 'format.apply', param: 'inline' })).result;
   assert.ok(spec.parameter.schema.properties.fontSize);
+  const full = (await run('catalog', { op: 'format.apply' })).result.parameters;
+  assert.equal(full.type, 'object');
+  assert.deepEqual(full.properties.inline.properties, spec.parameter.schema.properties);
+  assert.doesNotMatch(JSON.stringify(full), /"type":"json"/u);
+  const spacing = (await run('catalog', { op: 'format.paragraph.setSpacing' })).result.parameters;
+  assert.deepEqual(spacing.properties.lineRule.oneOf.map((item) => item.const), ['auto', 'exact', 'atLeast']);
   const table = (await run('catalog', { op: 'verse.table' })).result;
   assert.ok(table.required.includes('nodeId'));
   for (const name of ['executeCode', 'save', 'close', '__proto__', 'constructor', 'client.dispose']) {
