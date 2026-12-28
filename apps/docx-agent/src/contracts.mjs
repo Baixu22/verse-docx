@@ -1,3 +1,4 @@
+import { splitArgs } from './section-edits.mjs';
 import { z } from 'zod';
 import { acceptanceRules } from './acceptance-contracts.mjs';
 import { thesisPlanSchema } from './thesis-plan.mjs';
@@ -7,6 +8,12 @@ const id = z.string().min(1);
 const index = z.int().nonnegative();
 const object = z.record(z.string(), z.unknown());
 const pagination = { offset: index.default(0), limit: z.int().min(1).max(100).default(10) };
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const rendering = {
+  engine: z.enum(['word', 'libreoffice', 'pdf']).optional().describe('Default Word. Local CLI accepts pdf.path instead of pdf.data.'),
+  pdf: z.strictObject({ sourceSha256: digest, sha256: digest, data: id }).optional(),
+};
+const validEngine = (v) => (v.engine === 'pdf') === !!v.pdf;
 const scope = { in: object.optional().describe('SDK story locator. Defaults to body.') };
 const anchor = z.strictObject({
   text: id,
@@ -42,7 +49,9 @@ const bind = z
   .record(id, z.string().regex(/^\d+\..+/))
   .optional()
   .describe('Fill an argument from an earlier SDK receipt, e.g. {"nodeId":"0.table.nodeId"}. Steps are zero-based.');
+const onNoop = z.enum(['skip', 'fail']).optional().describe('Defaults to skip for set* operations, fail otherwise. Only SDK NO_OP with unchanged revision can be skipped.');
 const step = z.strictObject({
+  onNoop,
   op: id,
   args: object.default({}),
   bind,
@@ -147,6 +156,10 @@ const sectionRepairPlan = z.strictObject({
 });
 const editSteps = z.array(step).min(1).max(100);
 export const views = {
+  'sections.splitDocument': [
+    'Export a heading section, including tables, or the remainder as DOCX data. Local CLI accepts output and version.',
+    splitArgs,
+  ],
   'verse.editImpact': [
     'Inspect shared scope before editing. Review affected sequences, sections and style consumers before confirming.',
     z.strictObject({ steps: editSteps }),
@@ -211,13 +224,14 @@ export const views = {
     z.strictObject({ ...pagination, includeBlocks: z.boolean().default(false) }),
   ],
   'verse.render': [
-    'Render the DOCX through Microsoft Word COM and return exact PDF pagination, page geometry, paragraph-to-page mapping, field results, table-of-contents entries, captions and image anchors.',
+    'Render with Word or LibreOffice, or inspect a hash-bound PDF. Unmapped paragraphs remain unverified.',
     z.strictObject({
       ...pagination,
+      ...rendering,
       includeRawParagraphs: z.boolean().default(false),
       includeRawRelations: z.boolean().default(false),
       timeoutMs: z.int().min(1000).max(600000).default(180000),
-    }),
+    }).refine(validEngine, 'Supply pdf with engine pdf.'),
   ],
   'verse.relations': [
     'Build a compact graph of document relationships and report unresolved targets for fields, references, captions, contents, citations, links and media.',
@@ -299,13 +313,14 @@ export const views = {
     }),
   ],
   'verse.toc': [
-    'Return normalized table-of-contents entries and display configuration, using native SDK entries and optional exact Word page targets.',
+    'Return normalized table-of-contents entries and display configuration, using native SDK entries and optional rendered targets for fields or static hyperlinks.',
     z.strictObject({
       ...pagination,
       exact: z.boolean().default(false),
+      ...rendering,
       includeEntries: z.boolean().default(true),
       timeoutMs: z.int().min(1000).max(600000).default(180000),
-    }),
+    }).refine(validEngine, 'Supply pdf with engine pdf.'),
   ],
   'verse.crossReferences': [
     'Return normalized REF, PAGEREF and NOTEREF evidence with bookmark resolution, cached values and optional exact page comparisons.',
@@ -372,12 +387,13 @@ export const views = {
   'verse.acceptance': [
     'Check caller-defined DOCX rules. Use catalog with param rules.<kind> for strict args. Results: passed, failed or unknown.',
     z.strictObject({
+      ...rendering,
       rules: acceptanceRules,
       includeEvidence: z.boolean().default(true),
       evidenceMode: z.enum(['failures', 'summary', 'full']).default('failures')
         .describe('Failures keeps all problem rows and two successful samples. Summary returns counts. Full keeps all rows.'),
       debug: z.boolean().default(false).describe('Include per-run property sources.'),
-    }),
+    }).refine(validEngine, 'Supply pdf with engine pdf.'),
   ],
   'verse.submissionCheck': [
     'Evaluate one delivery stage, required criteria, conflicting sources and pending manual review on the inspected version.',
@@ -393,6 +409,7 @@ export const tools = {
       search: id.optional(),
       mode: z.enum(['read', 'write']).optional(),
       op: id.optional(),
+      ops: z.array(id).min(1).max(50).optional().describe('Describe multiple operations in order. path projects each schema.'),
       param: id.optional(),
       path: id.optional().describe('Project a nested field from a parameter or catalog response.'),
     }),
@@ -422,11 +439,17 @@ export const tools = {
     z.strictObject({
       version: id,
       steps: editSteps.optional(),
+      onNoop,
       confirmImpact: z.string().regex(/^[a-f0-9]{64}$/).optional()
         .describe('Reviewed confirmation from verse.editImpact or a shared repair plan, for these exact steps.'),
       plan: repairPlan.optional().describe('Generate steps from the current document using verse.repairPlan.'),
-      finalize: z.strictObject({ tocPageNumbers: z.literal(true) }).optional()
-        .describe('File mode. Verify and refresh page numbers of existing TOC fields with Microsoft Word on a private candidate.'),
+      finalize: z.strictObject({ tocPageNumbers: z.literal(true), maxPasses: z.int().min(1).max(20).optional(),
+        engine: z.enum(['word', 'libreoffice']).optional(),
+        rebuild: z.strictObject({ title: id, maxLevel: z.int().min(1).max(9).optional(),
+          includeBeforeTitle: z.boolean().optional().describe('Include outline headings before the TOC such as an abstract. Default true.'),
+          tabPosition: z.int().positive().optional(), beforeHeading: id.optional() }).optional(),
+      }).optional()
+        .describe('File mode. Refresh fields or rebuild a static hyperlinked TOC on a private candidate.'),
       before: checks.optional(),
       after: z.array(check({ bind })).min(1).max(100),
       details: z.boolean().default(false).describe('Include observed postcondition values, even on success.'),
@@ -450,7 +473,9 @@ export function problem(error) {
           .map((i) => i.path.join('.') + ' ' + i.message)
           .join(', ')
       : error.message;
-  return { code: error.code ?? 'INVALID_REQUEST', message: String(message).slice(0, 550), details: error.details };
+  const details = error.details?.schemaCommand ? { ...error.details } : error.details;
+  if (details?.schemaCommand) delete details.schemaCommand;
+  return { code: error.code ?? 'INVALID_REQUEST', message: String(message).slice(0, 1100), details };
 }
 
 export function page(items, { offset, limit }) {

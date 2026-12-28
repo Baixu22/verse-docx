@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-从任意目录用仓库绝对路径启动。下文的相对路径示例以仓库根目录为基准。将中文 JSON 写成 UTF-8 文件，传入 `@绝对路径`。每次新建请求、输出和验证文件都可放在仓库外。
+从任意目录用仓库绝对路径启动。下文的相对路径示例以仓库根目录为基准。UTF-8 JSON 可从标准输入 `-` 或 `@绝对路径` 读取。PowerShell 管道先设 `$OutputEncoding = [Text.UTF8Encoding]::new($false)`。每次新建请求、输出和验证文件都可放在仓库外。
 
 ```powershell
 $VERSE_ROOT = 'C:\Users\27933\Desktop\versedocx'
@@ -50,7 +50,7 @@ node apps/docx-agent/cli.mjs read '组合稿.docx' '@apps/docx-agent/examples/su
 1. 按[建稿请求](examples/thesis-plan.json)提供题名、摘要、关键词和从一级开始的章节。正文支持 `text` 或 `runs`，表格每行列数相同，可混用字符串与 `{"runs":[{"latex":"a_n"}]}`。图片提供来源和替代文字。`verse.thesisPlan` 把长稿及含格式样本的连续内容合并成 `verse.compose`，图片和目录单独处理。空值、未填占位、跳级和合并后仍超过 100 步的计划会报错。
 2. 用 `verse.thesisPlan` 或 Node 的 `compileThesisPlan(args)` 生成 `before/steps/after/savedAfter`。计划不是写入；保留空白前置条件，已有稿用专项修复。文件编辑带读取的版本（新建为 `new`），将 `savedAfter` 追加到 `after`，示例见[构建脚本](examples/build-thesis.mjs)。不传 `output` 只预演；发布前重开、核对版本与后置条件，失败不覆盖原件或已有输出。
 3. 实时协作在绑定句柄执行同一组 `before/steps/after`。先核实双方修订和内容，再由宿主导出该修订；以导出件的文件哈希重新读取和核验 `after + savedAfter`。对 SDK 不能直接建立复合目录的上下文，`verse.insertToc` 在首节标题前写入可见的 Word 简单目录域。该域的标题缓存不是页码证据；在导出件上用 `verse.tocRepairPlan` 的 `mode: "all"` 步骤重建链接，再终检。副本终检不会替换共享文档。
-4. 给文件 `edit` 传 `finalize: {tocPageNumbers: true}`。已有完整目录只修页码时可省略 `steps`，但仍须给出 `version` 和 `after`。程序只改目录结果内的 PAGEREF 页码缓存，最多排版三轮，复验目标标题、实际页码和文件指纹。Word 不可用、目标不唯一、域不支持或不收敛时不发布。核对 `finalization.tocPageNumbers` 的 `passes/updated/entryCount/pdf` 和最终版本。
+4. 给文件 `edit` 传 `finalize: {tocPageNumbers: true}`。已有完整目录只修页码时可省略 `steps`，但仍须给出 `version` 和 `after`。标准域更新 PAGEREF 缓存，静态目录更新超链接行尾数字。加 `rebuild:{title:"目录",beforeHeading:"引言"}` 从大纲重建可见点前导目录。`engine` 可选 `word` 或 `libreoffice`，`maxPasses` 默认 3，范围 1 至 20。逐轮复验目标标题、实际页码和文件指纹，证据不足或不收敛时不发布。核对 `finalization.tocPageNumbers` 的 `passes/updated/entryCount/pdf` 和最终版本。
 
 ### 公式、引文与送审判断
 
@@ -70,7 +70,7 @@ node apps/docx-agent/cli.mjs read '组合稿.docx' '@apps/docx-agent/examples/su
 | `audit` | `docx_audit` | 在同一文档版本下批量比较值，默认只返回异常项 |
 | `edit` | `docx_edit` | 执行有顺序的操作，检查修改结果，文件模式可预演或另存 |
 
-不传 `search` 时，`operations` 按 `read/write` 列出当前可用名称。若按前缀压缩，按 `operationFormat` 拼接前缀与每个后缀。用 `{"op":"format.apply"}` 查原生参数的 `parameters.properties` 和 `required`，用 `{"op":"format.apply","param":"inline","path":"parameter.schema.properties.fontSize"}` 查单项。支持格式样本的创建操作另给 `withFormatProfile`。本地 CLI 可直接传入图片 `src` 和模板 `source` 的绝对路径。MCP、`runFile` 和绑定会话使用内联 `data:image/` 或模板 `base64`。
+不传 `search` 时，`operations` 按 `read/write` 列出当前可用名称。若按前缀压缩，按 `operationFormat` 拼接前缀与每个后缀。用 `{"op":"format.apply","path":"parameters.properties.inline"}` 只查行内参数。`catalog --new` 查指定操作时跳过打开文档，`{"ops":["tables.setBorders","tables.clearShading"],"path":"parameters.required"}` 同时查询多个操作，共用定位结构在 `$defs`。也可用 `{"op":"format.apply","param":"inline","path":"parameter.schema.properties.fontSize"}` 查单项。支持格式样本的创建操作另给 `withFormatProfile`。本地 CLI 可直接传入图片 `src` 和模板 `source` 的绝对路径。MCP、`runFile` 和绑定会话使用内联 `data:image/` 或模板 `base64`。
 
 读操作支持 `path` 和 `pick`。例如以下请求只提取表格 ID 和顺序。
 
@@ -103,7 +103,7 @@ node apps/docx-agent/cli.mjs read '组合稿.docx' '@apps/docx-agent/examples/su
 | `verse.repairPlan` | `where`、`keys`、`inline` | 根据调用方给出的生效格式条件生成带文字锚点的 `format.apply` 步骤，不修改文档 |
 | `verse.content` | `type`、`tableOrdinal`、`text`、`nonEmpty` | 从 SDK 提取结果中返回稳定块 ID、标题层级和嵌套表格坐标，适合给 RAG 或验收器提供低噪声上下文 |
 | `verse.paragraphs` | `text`、`regex`、`styleId`、`type`、`tableOrdinal`、`includeProperties` | 返回段落和标题的文本、样式、表格坐标、直接属性、生效属性、样式属性和文档默认值，适合做精确的段落规则匹配 |
-| `verse.tables` | `tableOrdinal`、`includeCells` | 枚举逻辑表格，返回行列覆盖、空单元格、单元格块 ID、文本和父表坐标，支持嵌套表格 |
+| `verse.tables` | `tableOrdinal`、`includeCells` | 枚举逻辑表格，返回行列覆盖、空单元格、文本和父表坐标。可写地址见 `tableNodeId`、`cellNodeId`，嵌套表等未映射的地址返回 `null` |
 | `verse.fields` | `fieldType`、`story`、`target`、`requireTarget` | 统一返回域类型、指令、缓存结果、目标书签、完整性和目标解析状态，减少 Agent 解析原始域 XML 的需要 |
 | `verse.media` | `exact`、`includeData` | 返回图片的 alt 文本、占位 alt、题注、布局、锚定段落和可选 Word COM 精确页码。关闭 `exact` 时使用 SDK 图片清单和文档题注顺序，避免不必要的 COM 启动 |
 | `verse.captions` | `label`、`exact` | 返回题注标签、复合编号文本、题注段落、图片候选和可选精确页码。编号保留 `3-1` 这类原始文本 |
@@ -176,9 +176,18 @@ node examples/thesis/verify-opening-report.mjs `
 }
 ```
 
+### 旧稿修复、拆分和连续编辑
+
+- `verse.tables` 返回 `tableNodeId` 和 `cells[].cellNodeId`。格内段落在 `blockIds`。以现有表为目标可写 `target:{tableOrdinal:0}`，指定格时补 `row,column`。坐标从 0 起，在批次开始时解析。新建表用回执绑定。
+- `tables.applyThreeLine` 处理直接边框、底纹、首行重复和可选的表内文字字号。用 `tableBorders`、`tableShading`、`tableStructure` 查保存包。按大纲拆稿用 `read` 的 `sections.splitDocument`，跨表删节和复制片段用 `blocks.deleteSection`、`blocks.copySection`。详见[写入配方](../../skills/verse-docx-autonomy/references/repair-workflow.md)。
+- `edit` 或单步支持 `onNoop:"skip"|"fail"`，单步优先。原生方法末段为 `set*` 时默认跳过修订号未变的 `NO_OP`，其他操作默认失败。回包给出 `skippedNoop`，跳过的步骤不提供绑定值。差异样本由 `details:true` 开启。
+- `node $cli session $inputDoc` 每行接收 `{"tool":"read","request":{"op":"verse.overview"}}` 这类请求，共用修订号和副本。显式 `save` 接收 `version,output,after` 及可选 `finalize`，重开验收后发布。EOF 丢弃未导出的改动。文件模式用 SHA-256，会话用修订号。
+
 ### 精确分页和对象锚点
 
-`verse.render` 是只读的 Word COM 取证入口。它不依赖某个学校模板，返回真实页数、页面尺寸、段落到页的映射、书签、域、目录、题注、内嵌图片和浮动图片。`verse.acceptance` 会在同一轮复用渲染结果，交叉引用或目录需要额外原始证据时一次性加载对应故事范围和段落信息。
+`verse.render`、`verse.toc` 和 `verse.acceptance` 在 `args` 选 `engine`。选 `libreoffice` 用独立用户目录转换，选 `pdf` 传 `pdf:{sourceSha256,sha256,data}`，本地 CLI 可用 `path` 代替 Base64 的 `data`。PDF 取证使用 Python 和 PyMuPDF，可设 `VERSE_SOFFICE`、`VERSE_PYTHON`。PDF 提供页数、唯一行坐标和大纲定位，`footerPageNumbers` 核对印刷数字。Word 专有的表格跨页、图片和域证据需选择 Word。单位和示例见[验收速查卡](../../skills/verse-docx-autonomy/references/acceptance-rules.md)。
+
+`verse.render` 默认使用 Word COM 只读取证。它不依赖某个学校模板，返回真实页数、页面尺寸、段落到页的映射、书签、域、目录、题注、内嵌图片和浮动图片。`verse.acceptance` 会在同一轮复用渲染结果，交叉引用或目录需要额外原始证据时一次性加载对应故事范围和段落信息。
 
 ```json
 {
@@ -313,6 +322,17 @@ const run = await bindDocument(client, doc);
 const { version, result } = await run('read', { op: 'verse.overview' });
 ```
 
+绑定句柄需要按当前修订拆稿、验收文件属性或渲染时，支持 `export.toDocx` 的句柄自动导出临时副本。协作宿主可在绑定时提供快照函数。工具在导出前后核对修订号，检查完成后清理副本。
+
+```js
+const run = await bindDocument(client, doc, {
+  async exportSnapshot({ doc, output }) {
+    const result = await doc.save({ out: output, mode: 'review-preserving' });
+    if (!result.saved) throw new Error('导出快照失败');
+  }
+});
+```
+
 实时协作使用句柄的修订号。调用 `run('edit', plan)` 直接修改共享文档，保存由宿主处理。每步检查当前版本；失败不自动回滚，已经同步的步骤会保留。用 `details.applied` 核对已确认的前缀，`details.lastVerifiedRevision` 仅表示最后确认的版本，不是重试令牌。重新读取当前内容和版本，仅为剩余修改重新定位、规划及验收，切勿替换版本号后重放整个请求。需要独立文件预演时使用 `runFile(source, 'edit', plan)`。
 
 ## 回归检查
@@ -335,6 +355,8 @@ python -X utf8 -B apps/docx-agent/test/make-thesis-fixtures.py
 $env:VERSE_TEST_WORD = '1'
 pnpm --filter @verse/docx-agent test
 ```
+
+另设 `VERSE_TEST_PDF=1` 可验证外部 PDF 哈希、坐标和页脚页码，需要 Python、python-docx 与 PyMuPDF。启用 `VERSE_TEST_LIBREOFFICE=1` 可用 LibreOffice 和 PyMuPDF 实测跨页目录的生成、回填和复验。
 
 如需同时验证杭州电子科技大学计算机类和管理类模板，把两份原件分别命名为 `hdu-computing.docx` 和 `hdu-management.docx`，在测试前将 `VERSE_TEMPLATE_DIR` 设为所在目录的绝对路径。测试在临时副本中编辑，重开后复查分节属性并核对原件哈希。
 

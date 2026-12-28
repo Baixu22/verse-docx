@@ -1,3 +1,5 @@
+import { renderPdf, pdfEvidence, attachStaticToc } from './pdf-renderer.mjs';
+import { structure } from './docx-structure.mjs';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -138,7 +140,8 @@ export function attachAnchors(manifest, mapped) {
 }
 
 export async function renderDocument(file, blocks = [], options = {}) {
-  if (process.platform !== 'win32') fail('RENDERER_UNAVAILABLE', 'Exact pagination currently requires Microsoft Word COM on Windows.');
+  if (options.engine === 'libreoffice' || options.engine === 'pdf') return renderPdf(file, blocks, options);
+  if (process.platform !== 'win32') fail('RENDERER_UNAVAILABLE', 'The word engine requires Microsoft Word COM on Windows. Choose libreoffice or pdf.');
   const directory = await mkdtemp(join(tmpdir(), '.verse-docx-render-'));
   const outputJson = join(directory, 'manifest.json');
   const pdfPath = join(directory, 'render.pdf');
@@ -161,6 +164,12 @@ export async function renderDocument(file, blocks = [], options = {}) {
       ...(manifest.pdf ?? {}),
       sha256: createHash('sha256').update(await readFile(pdfPath)).digest('hex'),
     };
+    if (options.footerEvidence) {
+      const { pages, lines } = await pdfEvidence(pdfPath, options.timeoutMs);
+      manifest.pdfLines = lines;
+      manifest.pages = pages.map((page, i) => ({ ...manifest.pages?.[i], ...page }));
+    }
+    if (!manifest.toc?.length) attachStaticToc(manifest, structure(await readFile(file)).body);
     const mapping = mapParagraphs(blocks, manifest.paragraphs ?? []);
     manifest.blocks = {
       total: mapping.mapped.length,
@@ -181,6 +190,7 @@ export async function renderDocument(file, blocks = [], options = {}) {
     if (!options.includeRawRelations) delete manifest.bookmarks;
     return manifest;
   } catch (error) {
+    if (error.code === 'RENDERER_UNAVAILABLE') throw error;
     if (error.code === 'ENOENT') fail('RENDERER_UNAVAILABLE', 'PowerShell or the Word pagination script is unavailable.');
     const detail = error.stderr || error.stdout || error.message;
     if (/stage 'open-word'/i.test(String(detail)))

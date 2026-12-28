@@ -32,11 +32,13 @@ test('catalog follows current document capabilities, distinguishes modes and hid
   const { doc, run } = await handle(t, '1-01-bold-italic');
   const caps = await doc.capabilities.get({});
   const { result } = await run('catalog');
-  assert.ok(result.operations.write.includes('tables.setCellContent'));
+  const writes = ['tables.setCellContent', 'tables.applyThreeLine', 'blocks.deleteSection', 'blocks.copySection'];
+  for (const name of writes) assert.ok(result.operations.write.includes(name), name);
+  assert.ok(result.operations.read.includes('sections.splitDocument'));
   const native = Object.values(caps.operations).filter((o) => o.available).length;
   const { result: extensions } = await run('catalog', { search: 'verse.', mode: 'write' });
   assert.equal(result.groups.verse.write, extensions.total);
-  assert.equal(result.total - result.groups.verse.read - result.groups.verse.write, native + 1);
+  assert.equal(result.total - result.groups.verse.read - result.groups.verse.write, native + writes.length + 1);
   const {
     result: { items },
   } = await run('catalog', { search: 'tables.setCellText', mode: 'write' });

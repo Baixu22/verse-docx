@@ -54,7 +54,9 @@ try {
               if (result.mode === 'write') writeOps++;
               else readOps++;
             }
-            assert.equal(readOps + writeOps + groups.verse.read + groups.verse.write + 1, total);
+            const extensions = ['tables.setCellContent', 'tables.applyThreeLine', 'blocks.deleteSection', 'blocks.copySection', 'sections.splitDocument'];
+            for (const op of extensions) assert.equal((await run('catalog', { op })).result.op, op);
+            assert.equal(readOps + writeOps + groups.verse.read + groups.verse.write + extensions.length, total);
             summary.catalog = { readOps, writeOps, views: groups.verse.read, extensionWrites: groups.verse.write };
           }
           await read('verse.overview');

@@ -140,13 +140,14 @@ export function matchesProperties(row, where) {
 }
 
 function checkParagraphs(rows, entry) {
-  const { text, regex, type, styleId, where, properties, min = 1, max } = typeof entry === 'string' ? { text: entry } : entry;
+  const { text, regex, match, type, styleId, where, properties, min = 1, max } = typeof entry === 'string' ? { text: entry } : entry;
   const matcher = regex && new RegExp(text, 'u');
   const nodes = [], mismatches = [], missing = [];
   let count = 0, uncertain = 0;
   for (const row of rows) {
     if (type && type !== row.type || styleId && styleId !== row.styleId) continue;
-    if (text && !(matcher ? matcher.test(row.text) : row.text.includes(text))) continue;
+    if (text && !(matcher ? matcher.test(row.text) : !match ? row.text.includes(text)
+      : match === 'equals' ? row.text.trim() === text.trim() : row.text.trim()[match](text.trim()))) continue;
     const filter = compareProperties(row, where);
     if (filter.different.length) continue;
     if (filter.missing.length) {
@@ -180,7 +181,7 @@ function checkSectionProperty(sections, group, expected) {
   const missing = [], different = [];
   for (const [key, value] of Object.entries(expected)) {
     if (key === 'sectionIndex') continue;
-    const length = group === 'margins' || key === 'gap';
+    const length = group === 'margins' || group === 'pageSetup' || key === 'gap';
     if (typeof actual[key] !== typeof value || (typeof value === 'number' && !Number.isFinite(actual[key])) ||
         section?.missing?.includes(group + '.' + key)) missing.push(key);
     else if (!equalObservation(actual[key], value, length ? toleranceInches : undefined)) different.push(key);
@@ -200,9 +201,13 @@ export function checkSections(rule, sections) {
     (maxSections === undefined || selected.length <= maxSections);
   const marginChecks = margins.map((expected) => checkSectionProperty(selected, 'margins', expected));
   const columnChecks = columns.map((expected) => checkSectionProperty(selected, 'columns', expected));
-  const checks = [...marginChecks, ...columnChecks];
+  const { pageWidth, pageHeight } = rule.args;
+  const pageChecks = pageWidth == null && pageHeight == null ? [] : selected.map(({ index }) =>
+    checkSectionProperty(selected, 'pageSetup', { sectionIndex: index,
+      ...(pageWidth && { width: pageWidth }), ...(pageHeight && { height: pageHeight }) }));
+  const checks = [...marginChecks, ...columnChecks, ...pageChecks];
   const failed = !countOk || invalid || checks.some((item) => item.failed) || (sectionIndex !== undefined && !selected.length);
   return decide(rule, {
-    sectionCount: selected.length, countOk, geometryOk, toleranceInches, marginChecks, columnChecks, sections: selected,
+    sectionCount: selected.length, countOk, geometryOk, toleranceInches, marginChecks, columnChecks, pageChecks, sections: selected,
   }, failed, !selected.length || incomplete || checks.some((item) => item.missing.length));
 }

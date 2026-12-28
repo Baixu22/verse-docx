@@ -41,13 +41,32 @@ const images = {
 };
 const fieldTypes = many(text).optional();
 const list = { level: index.max(8).optional(), kind: z.enum(['ordered', 'bullet']).optional() };
-const properties = z.record(text, z.unknown()).refine((v) => Object.keys(v).length > 0, 'Expected property paths.');
+const match = z.enum(['equals', 'startsWith', 'includes']).optional();
+const alignment = z.enum(['left', 'center', 'right', 'both', 'justify', 'distribute', 'start', 'end']).optional();
+const paragraphKeys = ['alignment', 'line', 'spacing', 'spacing.before', 'spacing.after', 'spacing.line', 'spacing.lineRule',
+  'spacing.beforeAutoSpacing', 'spacing.afterAutoSpacing', 'indentation', 'indentation.left', 'indentation.right',
+  'indentation.firstLine', 'indentation.hanging', 'indentation.firstLineChars', 'keepWithNext', 'keepLines',
+  'keepLinesTogether', 'pageBreakBefore', 'widowControl', 'outlineLevel', 'contextualSpacing', 'tabs',
+  'borders', 'shading', 'numbering', 'direction', 'styleId'];
+const fields = ['type', 'styleId', 'kind', 'text', 'nodeId', 'sourceIndex', 'headingLevel', 'level',
+  'tableContext.tableOrdinal', 'tableContext.columnIndex', 'tableContext.rowIndex'];
+const paths = 'Use ' + fields.join(', ') + ' or direct., resolved., styleProperties., defaults. followed by ' +
+  paragraphKeys.join(', ') + '. SDK spacing.before/after in points, auto line in multiples.';
+const properties = z.record(text, z.unknown()).superRefine((v, ctx) => {
+  if (!Object.keys(v).length) ctx.addIssue({ code: 'custom', message: 'Expected property paths.' });
+  for (const key of Object.keys(v)) {
+    const [prefix, ...rest] = key.split('.');
+    if (fields.includes(key) || (['direct', 'resolved', 'styleProperties', 'defaults'].includes(prefix) &&
+      paragraphKeys.includes(rest.join('.')))) continue;
+    ctx.addIssue({ code: 'custom', path: [key], message: paths });
+  }
+});
 const paragraph = z.strictObject({
-  text: text.optional(), regex: flag, styleId: text.optional(), type: z.enum(['paragraph', 'heading']).optional(),
-  where: properties.optional().describe('Filters candidates before counting. Not a format assertion.'),
-  properties: properties.optional().describe('Each selected paragraph must satisfy all supplied dot paths.'),
+  text: text.optional(), regex: flag, match: match.describe('Default includes. Use equals for a trimmed exact title.'), styleId: text.optional(), type: z.enum(['paragraph', 'heading']).optional(),
+  where: properties.optional().describe('Filters before counting. ' + paths),
+  properties: properties.optional().describe('Assert all selected paragraphs. ' + paths),
   ...bounds,
-}).refine(validPattern, 'A regex requires valid pattern text.')
+}).refine((v) => !v.match || (!!v.text && !v.regex), 'match requires literal text.').refine(validPattern, 'A regex requires valid pattern text.')
   .refine(validCount, 'Invalid count range (min defaults to 1).')
   .refine((item) => Object.keys(item).length > 0, 'Provide a selector, count or properties.')
   .refine((item) => item.styleId === undefined || item.where?.styleId === undefined, 'Specify styleId only once.');
@@ -71,6 +90,7 @@ export const ruleArgs = {
     properties: z.strictObject({
       ascii: text.optional(), eastAsia: text.optional(), hAnsi: text.optional(),
       fontSizePt: z.number().positive().multipleOf(0.5).optional().describe('Word font size in points (w:sz is stored in half points).'),
+      before: index.optional().describe('Twips.'), after: index.optional().describe('Twips.'), alignment, bold: flag,
       line: positive.optional().describe('auto: 240 per line (360 = 1.5 lines). exact/atLeast: twips (20 per pt).'),
       lineRule: z.enum(['auto', 'exact', 'atLeast']).optional(),
       firstLine: index.optional().describe('Twips. Mutually exclusive with firstLineChars.'),
@@ -83,7 +103,7 @@ export const ruleArgs = {
   runningStories: z.strictObject({ items: many(z.strictObject({ sectionIndex: index, area: z.enum(['header', 'footer']),
     variant: z.enum(['first', 'even', 'default']), first: flag, evenOdd: flag, restart: flag, start: index.optional(),
     format: text.optional(), linked: flag, active: flag, text: z.string().optional(), pageField: flag, linkMode: z.enum(['linked', 'own', 'inherited-default']).optional(),
-    headerTwips: index.optional(), footerTwips: index.optional(), gutterTwips: index.optional(),
+    headerTwips: index.optional(), footerTwips: index.optional(), alignment, gutterTwips: index.optional(),
   }).refine((v) => Object.keys(v).length > 3, 'Specify story conditions.')) }),
   abstract: z.strictObject({
     heading: text, keywordsLabel: text, separator: z.enum([';', '；', ',', '，', '、']),
@@ -119,6 +139,10 @@ export const ruleArgs = {
       .refine(validSequence, 'Invalid caption range.')),
   }),
   layout: z.strictObject({ requireValidGeometry: flag, maxEstimatedPages: positive.optional(), allowOverflow: flag }),
+  footerPageNumbers: z.strictObject({
+    firstPage: positive.optional(), lastPage: positive.optional(), start: index.optional(), blankBefore: flag,
+    bottomPt: z.number().positive().max(200).optional().describe('Height of footer search band in points. Default 60.'),
+  }).refine(({ firstPage = 1, lastPage }) => within(firstPage, lastPage), 'Invalid page interval.'),
   pagination: z.strictObject({
     pageCount: positive.optional(), minPages: index.optional(), maxPages: positive.optional(),
     requireMappedBlocks: flag, pageOf: many(pageTarget).optional(),
@@ -150,6 +174,10 @@ export const ruleArgs = {
     tableOrdinal: index, column: index.optional(), startRow: index.optional(), endRow: index.optional(),
   }).refine((v) => within(v.startRow, v.endRow), 'Invalid row range (zero-based, inclusive).'),
   paragraphFormat: z.strictObject({ items: shorthand(paragraph) }),
+  tableShading: z.strictObject({ tableOrdinal: index }).describe('No direct table or cell shading.'),
+  tableBorders: z.strictObject({ tableOrdinal: index, topPt: z.number().positive().optional(),
+    bottomPt: z.number().positive().optional(), headerPt: z.number().positive().optional(),
+    fontSizePt: z.number().positive().optional() }).describe('Three-line table. Defaults 1.5/1.5/0.75 pt and no vertical or internal lines.'),
   tableStructure: z.strictObject({ items: many(z.union([index, table])) }),
   equations: z.strictObject({
     min: index.optional(), max: index.optional(), requireNumbered: flag,
@@ -190,6 +218,8 @@ export const ruleArgs = {
   }).refine((v) => within(v.minItems, v.maxItems), 'Invalid list count range.'),
   sectionGeometry: z.strictObject({
     sectionIndex: index.optional(), minSections: index.optional(), maxSections: index.optional(), requireValidGeometry: flag,
+    pageWidth: z.number().positive().optional().describe('Width in inches for every selected section.'),
+    pageHeight: z.number().positive().optional().describe('Height in inches for every selected section.'),
     margins: sectionCheck({ top: dimension, right: dimension, bottom: dimension, left: dimension, gutter: dimension })
       .describe('Inches; zero-based section index. Length comparisons allow half a twip of storage rounding.'),
     columns: sectionCheck({ count: positive.optional(), gap: z.number().nonnegative().optional(), equalWidth: flag }),

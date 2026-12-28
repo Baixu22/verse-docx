@@ -109,7 +109,7 @@ async function sharedContent(doc, value, expectedRevision, { paragraph, length =
 }
 
 // Native block insertion needs a nonempty body paragraph. The receipt fixes its identity and revision.
-async function writeBlocks(doc, value, expectedRevision, target, placement = 'after') {
+export async function writeBlocks(doc, value, expectedRevision, target, placement = 'after') {
   const shared = doc.openResult?.collaboration;
   if (shared && !target) return sharedContent(doc, value, expectedRevision);
   const created = await doc.create.paragraph({ text: '…', expectedRevision, ...(target && { at: { kind: placement, target } }) });

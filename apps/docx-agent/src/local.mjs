@@ -34,6 +34,11 @@ async function prepareLocal(input, tool) {
     delete input.profilePath;
     for (const { op, args } of input.steps ?? []) {
       if (!args) continue;
+      if (op === 'blocks.copySection' && args.source?.path) {
+        if (args.source.data) throw new Error('Supply source.path or source.data.');
+        args.source.data = await readFile(localPath(args.source.path, ['.docx']), 'base64');
+        delete args.source.path;
+      }
       if (['create.paragraph', 'create.heading', 'create.table'].includes(op)) applySample(args, profile);
       if (op === 'verse.compose') for (const block of args.blocks ?? []) applySample(block, profile);
       if (op === 'create.image' || op === 'images.replaceSource') await inlineImage(args);
@@ -57,6 +62,11 @@ async function prepareLocal(input, tool) {
   }
   const checks = tool === 'read' ? [input] : [...(input.checks ?? []), ...(input.before ?? []), ...(input.after ?? [])];
   for (const { op, args } of checks) {
+    if (['verse.acceptance', 'verse.render', 'verse.toc'].includes(op) && args?.pdf?.path) {
+      if (args.pdf.data) throw new Error('Supply pdf.path or pdf.data.');
+      args.pdf.data = await readFile(localPath(args.pdf.path, ['.pdf']), 'base64');
+      delete args.pdf.path;
+    }
     if (op !== 'verse.acceptance' || !args?.rulesPath) continue;
     if (args.rules) throw new Error('Supply rules or rulesPath.');
     args.rules = (await readJSON(args.rulesPath)).rules;
@@ -66,6 +76,15 @@ async function prepareLocal(input, tool) {
 
 // Path expansion belongs exclusively to a local CLI invocation, never to MCP or bound sessions.
 export async function runLocal(source, tool, input) {
+  if (tool === 'read' && input.op === 'sections.splitDocument' && input.args?.output) {
+    const { output, version, ...args } = input.args;
+    if (input.path || input.pick || input.chunk) throw new Error('Export the complete section.');
+    const response = await runFile(source, tool, { ...input, args });
+    if (response.version !== version) throw Object.assign(new Error('Inspect the source version before splitting.'), { code: 'STALE_SOURCE' });
+    const { data, ...result } = response.result;
+    await writeFile(localPath(output, ['.docx']), Buffer.from(data, 'base64'), { flag: 'wx', mode: 0o600 });
+    return { version, output, result };
+  }
   if (tool === 'read' && input.op === 'verse.profileToRules' && input.args) {
     const { profilePath, rulesPath, ...args } = input.args;
     if (profilePath && args.profile) throw new Error('Supply profile or profilePath.');

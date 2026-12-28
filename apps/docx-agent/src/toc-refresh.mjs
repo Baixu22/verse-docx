@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { strToU8, unzipSync, zipSync } from 'fflate';
+import { unpack } from './docx-structure.mjs';
+import { rebuildToc, reviseStatic } from './static-toc.mjs';
+import { strToU8, zipSync } from 'fflate';
 import xml from 'xml-js';
 import { fail } from './contracts.mjs';
 import { children, textOf } from './package-evidence.mjs';
@@ -10,24 +12,7 @@ import { fingerprint, renderScope } from './render-scope.mjs';
 import { checkToc } from './target-checks.mjs';
 
 const main = 'word/document.xml';
-const maxPasses = 3;
 const unsupported = (message, row) => fail('TOC_CACHE_UNSUPPORTED', message, row);
-
-function unpack(bytes) {
-  let size = 0;
-  const names = new Set();
-  const files = unzipSync(bytes, { filter({ name, originalSize }) {
-    size += originalSize;
-    if (size > 128 * 1024 * 1024 || (name === main && originalSize > 64 * 1024 * 1024))
-      fail('INCOMPLETE_PACKAGE', 'DOCX exceeds the TOC refresh budget.');
-    if (names.has(name) || name === '__proto__' || /^_xmlsignatures\//iu.test(name))
-      unsupported('Cannot safely rewrite this signed or ambiguous package.');
-    names.add(name);
-    return true;
-  } });
-  if (!files[main]) unsupported('The main document part is missing.');
-  return files;
-}
 
 function pageLabel(previous, page) {
   // 使用分节重排后的页码，保留原有数字形式。
@@ -125,23 +110,29 @@ function revise(files, manifest, entries) {
   return updates;
 }
 
-function render(sourceFile, sourceVersion) {
+function render(sourceFile, sourceVersion, engine) {
   return renderScope({ sourceFile, sourceVersion }, (scope) =>
-    scope.render([], { includeRawParagraphs: true, includeRawRelations: true }));
+    scope.render([], { engine, includeRawParagraphs: true, includeRawRelations: true }));
 }
 
 // 只处理保存后的隔离候选件。再次排版移动标题或无法取得精确证据时，保留原候选件。
-export async function refreshToc(candidate, paginate = render) {
+export async function refreshToc(candidate, paginate = render, { maxPasses = 3, engine: backend, rebuild } = {}) {
   const dir = await mkdtemp(join(dirname(candidate), '.verse-toc-'));
   const staged = join(dir, 'candidate.docx');
   let current = candidate, original;
   const changes = [];
   try {
+    if (rebuild) {
+      const bytes = await readFile(candidate);
+      original = createHash('sha256').update(bytes).digest('hex');
+      await writeFile(staged, rebuildToc(bytes, rebuild));
+      current = staged;
+    }
     for (let passes = 1; passes <= maxPasses; passes++) {
       const bytes = await readFile(current);
       const sourceSha256 = createHash('sha256').update(bytes).digest('hex');
       original ??= sourceSha256;
-      const manifest = await paginate(current, sourceSha256);
+      const manifest = await paginate(current, sourceSha256, backend);
       const { engine, pdf, exact } = manifest;
       if (!exact || !Number.isSafeInteger(pdf?.pages) || pdf.pages < 1 || !pdf.sha256 || manifest.sourceSha256 !== sourceSha256)
         fail('INCOMPLETE_RENDER', 'Expected exact pagination of the same saved candidate.');
@@ -150,8 +141,9 @@ export async function refreshToc(candidate, paginate = render) {
       const unresolved = entries.find((row) => !row.titleMatch || row.pageMatch === undefined || row.targetPage > pdf.pages);
       if (!tocCount || manifest.toc.some((table) => !table.entries.length) || unresolved)
         fail('TOC_UNVERIFIED', 'Each TOC must have rows with a unique matching heading and a known page.', { tocCount, entryCount, unresolved });
-      const files = unpack(bytes);
-      const updates = revise(files, manifest, entries);
+      const staticResult = manifest.toc[0]?.static && reviseStatic(bytes, entries);
+      const files = !staticResult && unpack(bytes);
+      const updates = staticResult ? staticResult.updates : revise(files, manifest, entries);
       if (!updates.length) {
         if ((await fingerprint(candidate)) !== original) fail('STALE_CANDIDATE', 'Candidate changed during TOC refresh.');
         if (current === staged) await rename(staged, candidate);
@@ -159,7 +151,7 @@ export async function refreshToc(candidate, paginate = render) {
       }
       if (passes === maxPasses) fail('TOC_NOT_CONVERGED', 'TOC pages did not stabilize.', { passes, remaining: updates.slice(0, 10) });
       changes.push(...updates);
-      await writeFile(staged, zipSync(files, { level: 3 }));
+      await writeFile(staged, staticResult ? staticResult.bytes : zipSync(files, { level: 3 }));
       current = staged;
     }
   } finally {

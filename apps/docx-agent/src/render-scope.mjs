@@ -4,12 +4,12 @@ import { fail } from './contracts.mjs';
 import { renderDocument } from './renderer.mjs';
 
 const exactViews = new Set(['verse.media', 'verse.captions', 'verse.toc', 'verse.crossReferences']);
-const fileRules = new Set(['typography', 'runningStories', 'equations', 'pagination', 'toc', 'crossReferences', 'imageAnchors', 'blindReview', 'paginationLayout']);
+const fileRules = new Set(['footerPageNumbers', 'tableBorders', 'tableShading', 'typography', 'runningStories', 'equations', 'pagination', 'toc', 'crossReferences', 'imageAnchors', 'blindReview', 'paginationLayout']);
 
 export function requiresRenderedFile(query, fileMode) {
   const { op, args, expectFrom } = query;
   if (expectFrom && requiresRenderedFile(expectFrom, fileMode)) return true;
-  if (op === 'verse.extractStyleProfile' || op === 'verse.render' || (exactViews.has(op) && args?.exact === true)) return true;
+  if (op === 'sections.splitDocument' || op === 'verse.extractStyleProfile' || op === 'verse.render' || (exactViews.has(op) && args?.exact === true)) return true;
   if (op === 'verse.submissionCheck') return Array.isArray(args?.sources) && args.sources.some((source) =>
     Array.isArray(source?.stages) && source.stages.some((s) => typeof s === 'string' && s.trim() === String(args.stage).trim()) &&
     requiresRenderedFile({ op: 'verse.acceptance', args: { rules: source.rules } }, fileMode));
@@ -35,22 +35,25 @@ export async function renderScope(context, run) {
     ...context,
     async render(blocks, options = {}) {
       const timeoutMs = options.timeoutMs ?? 180000;
-      if (!renders.has(timeoutMs)) renders.set(timeoutMs, (async () => {
-        if (process.platform !== 'win32') fail('RENDERER_UNAVAILABLE', 'Exact pagination requires Microsoft Word COM on Windows.');
+      const { engine = context.engine ?? 'word', pdf, footerEvidence } = options;
+      const key = JSON.stringify([timeoutMs, engine, footerEvidence, pdf?.sourceSha256, pdf?.sha256,
+        pdf && createHash('sha256').update(pdf.data).digest('hex')]);
+      if (!renders.has(key)) renders.set(key, (async () => {
         if (!stableFile) fail('RENDER_SOURCE_MISSING', 'Export an isolated DOCX snapshot through the document owner, then audit that file.');
         const candidate = stableFile;
         const sourceSha256 = await fingerprint(candidate);
         if (context.sourceVersion && context.sourceVersion !== sourceSha256)
-          fail('STALE_SOURCE', 'The file changed before Word opened it.');
-        const manifest = await renderDocument(candidate, blocks, { timeoutMs, includeRawParagraphs: true, includeRawRelations: true });
-        if ((await fingerprint(candidate)) !== sourceSha256) fail('STALE_SOURCE', 'The file changed while Word rendered it.');
+          fail('STALE_SOURCE', 'The file changed before rendering.');
+        const manifest = await renderDocument(candidate, blocks, { timeoutMs, engine, pdf, footerEvidence, includeRawParagraphs: true, includeRawRelations: true });
+        if ((await fingerprint(candidate)) !== sourceSha256) fail('STALE_SOURCE', 'The file changed during rendering.');
         if (manifest.exact !== true || !Number.isSafeInteger(manifest.pdf?.pages) || manifest.pdf.pages < 1)
-          fail('INCOMPLETE_RENDER', 'Word did not return exact PDF pagination.');
+          fail('INCOMPLETE_RENDER', 'The renderer did not return exact PDF pagination.');
         return { ...manifest, sourceSha256 };
       })());
-      const { paragraphs, fields, bookmarks, ...manifest } = await renders.get(timeoutMs);
+      const { paragraphs, fields, bookmarks, pdfLines, ...manifest } = await renders.get(key);
       return {
         ...manifest,
+        ...(footerEvidence && { pdfLines }),
         ...(options.includeRawParagraphs && { paragraphs }),
         ...((options.includeRawFields || options.includeRawRelations) && { fields }),
         ...(options.includeRawRelations && { bookmarks }),

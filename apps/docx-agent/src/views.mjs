@@ -1,3 +1,6 @@
+import { splitDocument } from './section-edits.mjs';
+import { checkFooterPages } from './pdf-renderer.mjs';
+import { tableAddresses, checkTableFormat, xmlTables } from './table-format.mjs';
 import { checkTypography, checkRunning, checkEquations } from './typesetting.mjs';
 import { checkAbstract, compileProfile, profileResult } from './profile.mjs';
 import { checkBlindReview } from './blind-review.mjs';
@@ -90,7 +93,7 @@ async function find(doc, input) {
       context,
       end: item.blocks[0]?.range.end,
       styleId: item.blocks[0]?.paragraphStyle?.styleId,
-      ...(anchor ? {} : { target: item.target }),
+      target: item.target,
       runs: input.runs
         ? item.blocks.flatMap((b) =>
             b.runs.map(({ range, styles, text }) =>
@@ -380,7 +383,9 @@ async function tables(doc, input) {
     table.cells.set(key, cell);
     grouped.set(context.tableOrdinal, table);
   }
+  const addresses = input.blocks ? new Map() : await tableAddresses(doc, blocks);
   const items = [...grouped.values()].sort((a, b) => a.tableOrdinal - b.tableOrdinal).map((table) => {
+    const address = addresses.get(table.tableOrdinal);
     const cells = [...table.cells.values()].map((cell) => {
       const text = cell.texts.join('\n');
       return {
@@ -388,6 +393,7 @@ async function tables(doc, input) {
         column: cell.column,
         rowspan: cell.rowspan,
         colspan: cell.colspan,
+        cellNodeId: address?.cells.find((c) => c.rowIndex === cell.row && c.columnIndex === cell.column)?.nodeId ?? null,
         blockIds: cell.blockIds,
         text: text.slice(0, input.maxCellText),
         ...(text.length > input.maxCellText && { textTruncated: true, textLength: text.length }),
@@ -400,6 +406,7 @@ async function tables(doc, input) {
     const covered = cells.reduce((sum, cell) => sum + cell.rowspan * cell.colspan, 0);
     return {
       tableOrdinal: table.tableOrdinal,
+      tableNodeId: address?.nodeId ?? null,
       ...(table.parent && { parent: table.parent }),
       rows,
       columns,
@@ -685,9 +692,14 @@ async function toc(doc, input, context = {}) {
   const native = await nativeToc(doc);
   let exact;
   if (input.exact) {
-    exact = await context.render(await extractedBlocks(doc), { includeRawParagraphs: true, includeRawRelations: true, timeoutMs: input.timeoutMs });
+    exact = await context.render(await extractedBlocks(doc), { engine: input.engine, pdf: input.pdf, includeRawParagraphs: true, includeRawRelations: true, timeoutMs: input.timeoutMs });
   }
   const exactItems = exact ? renderedToc(exact) : [];
+  if (!native.length && exactItems[0]?.static) return {
+    ...page(exactItems.map((item) => ({ static: true, entryCount: item.entries.length,
+      entries: input.includeEntries ? item.entries : undefined })), input),
+    source: exact.engine, exact: true, pageCount: exact.pdf.pages,
+  };
   const rows = native.map((item, index) => {
     const precise = exactItems.length === native.length ? exactItems[index] : undefined;
     const entries = input.includeEntries === false ? undefined : item.entries;
@@ -706,7 +718,7 @@ async function toc(doc, input, context = {}) {
     total: rows.length,
     items: rows.slice(input.offset, input.offset + input.limit),
     next: input.offset + input.limit < rows.length ? input.offset + input.limit : undefined,
-    source: input.exact ? 'sdk.toc.list + sdk.toc.listEntries + Microsoft Word COM' : 'sdk.toc.list + sdk.toc.listEntries',
+    source: input.exact ? 'sdk.toc.list + sdk.toc.listEntries + ' + exact.engine : 'sdk.toc.list + sdk.toc.listEntries',
     ...(exact && { exact: true, pageCount: exact.pdf?.pages ?? exact.pages?.length ?? 0 }),
   };
 }
@@ -794,6 +806,8 @@ async function acceptance(doc, input, context = {}) {
   };
   const getRender = once(async () => {
     return context.render(await getBlocks(), {
+      engine: input.engine, pdf: input.pdf,
+      footerEvidence: input.rules.some((r) => r.kind === 'footerPageNumbers'),
       includeRawRelations: renderRequirements.rawRelations,
       includeRawParagraphs: renderRequirements.rawParagraphs,
       timeoutMs: 180000,
@@ -810,6 +824,8 @@ async function acceptance(doc, input, context = {}) {
       const args = rule.args ?? {};
       if (rule.kind === 'typography' || rule.kind === 'runningStories') {
         results.push((rule.kind === 'typography' ? checkTypography : checkRunning)(rule, await getPackage()));
+      } else if (['tableBorders', 'tableShading'].includes(rule.kind)) {
+        results.push(checkTableFormat(rule, await getPackage()));
       } else if (rule.kind === 'equations') {
         results.push(checkEquations(rule, await getPackage()));
       } else if (rule.kind === 'abstract') {
@@ -858,6 +874,8 @@ async function acceptance(doc, input, context = {}) {
         const overflowOk = args.allowOverflow === true || measured.totals.overflowSections === 0;
         const passed = geometryOk && pageOk && overflowOk;
         results.push(acceptanceResult(rule, passed ? 'passed' : 'failed', passed ? 'Layout conditions passed.' : 'Layout conditions failed.', { geometryOk, pageOk, overflowOk, totals: measured.totals, sections: measured.sections }));
+      } else if (rule.kind === 'footerPageNumbers') {
+        results.push(checkFooterPages(rule, await getRender()));
       } else if (rule.kind === 'pagination') {
         const exact = await getRender();
         const pageCount = exact.pdf?.pages ?? exact.pages?.length ?? 0;
@@ -928,8 +946,7 @@ async function acceptance(doc, input, context = {}) {
           if (!table) return { tableOrdinal: expected.tableOrdinal, found: false, ok: false };
           let repeatHeaders;
           if (expected.repeatHeaderRows !== undefined) {
-            const xmlTables = xmlDescendants(xmlChild(headerPackage?.parts.get('word/document.xml'), 'body'), 'tbl');
-            const xmlTable = xmlTables[expected.tableOrdinal];
+            const xmlTable = xmlTables(headerPackage)[expected.tableOrdinal];
             if (!xmlTable) repeatHeaders = { missing: true };
             else {
               const rows = xmlChildren(xmlTable, 'tr');
@@ -1667,6 +1684,7 @@ async function paragraph(doc, { blockId }) {
 }
 
 export const readers = {
+  'sections.splitDocument': splitDocument,
   'verse.editImpact': editImpact,
   'verse.paragraph': paragraph,
   'verse.style': async (doc, { id, type }) => {

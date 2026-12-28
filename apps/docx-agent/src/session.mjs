@@ -1,3 +1,7 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { resolveTableTargets } from './table-format.mjs';
 import { convertMath } from './math-conversion.mjs';
 import { creationBlocks, formattedCreate } from './compose-contracts.mjs';
 import { expressions } from './compose.mjs';
@@ -8,7 +12,7 @@ import { audit, select } from './audit.mjs';
 import { readers } from './views.mjs';
 import { confirmImpact } from './impact.mjs';
 import { advanceAnchors, currentTarget, prepareAnchors } from './anchors.mjs';
-import { renderScope, requiresRenderedFile } from './render-scope.mjs';
+import { renderScope, requiresRenderedFile, fingerprint } from './render-scope.mjs';
 
 function success(result, op) {
   const receipt = result?.receipt ?? result;
@@ -65,18 +69,41 @@ export async function bindDocument(client, doc, context = {}) {
     if ((await revision()) !== expected) fail('STALE_REVISION', 'Inspect the current version before retrying.');
   }
 
+  const canExport = context.exportSnapshot || (!doc.openResult?.collaboration && doc.export?.toDocx);
+  async function observe(queries, inspect) {
+    if (context.sourceVersion || !canExport || !queries.some((q) => requiresRenderedFile(q, false)))
+      return renderScope(context, inspect);
+    const folder = await mkdtemp(join(tmpdir(), 'verse-observe-'));
+    try {
+      const sourceFile = join(folder, 'snapshot.docx');
+      const version = await revision();
+      if (context.exportSnapshot) {
+        await context.exportSnapshot({ doc, version, output: sourceFile });
+      } else {
+        const data = await doc.export.toDocx({ mode: 'review-preserving' });
+        await writeFile(sourceFile, Buffer.from(data.contentBase64, 'base64'), { mode: 0o600 });
+      }
+      await checkRevision(version);
+      const sourceVersion = await fingerprint(sourceFile);
+      return await renderScope({ ...context, sourceFile, sourceVersion }, inspect);
+    } finally {
+      await rm(folder, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+
   async function verify(checks, details) {
-    return renderScope(context, (scope) => audit((query) => read(query, scope), checks, details));
+    return observe(checks, (scope) => audit((query) => read(query, scope), checks, details));
   }
 
   async function edit(input) {
-    if (!context.deferExactPostconditions && input.after.some((check) => requiresRenderedFile(check, false)))
+    if (!context.deferExactPostconditions && !canExport && input.after.some((check) => requiresRenderedFile(check, false)))
       fail('RENDER_SOURCE_MISSING', 'A live edit requires structural postconditions. Export and audit an isolated DOCX for exact evidence.');
     const generated = input.plan ? await readers['verse.repairPlan'](doc, input.plan) : undefined;
     const steps = generated?.steps ?? input.steps;
     if (!steps?.length) fail('EMPTY_PLAN', 'The requested repair plan matched no editable ranges.');
     let version = input.version;
     const applied = [];
+    let skippedNoop = 0;
     const receipts = [];
     const prepared = [];
     for (const step of steps) {
@@ -130,6 +157,7 @@ export async function bindDocument(client, doc, context = {}) {
       const preflight = await verify(input.before);
       if (!preflight.ok) fail('PRECONDITION_FAILED', 'The source does not match the requested conditions.', preflight);
     }
+    await resolveTableTargets(doc, prepared);
     await prepareAnchors(doc, prepared);
     const verifyImpact = await confirmImpact(doc, steps, input.confirmImpact);
     const converted = await convertMath(steps.flatMap(({ op, args }) => {
@@ -147,8 +175,19 @@ export async function bindDocument(client, doc, context = {}) {
           if (op.name === 'replace') params.expectedText = anchor.text;
         }
         await checkRevision(version);
-        const result = await (op.schema ? op.invoke(params, converted) : op.invoke(params));
-        const receipt = success(result, op.name);
+        let result, receipt;
+        try {
+          result = await (op.schema ? op.invoke(params, converted) : op.invoke(params));
+          receipt = success(result, op.name);
+        } catch (error) {
+          const policy = step.onNoop ?? input.onNoop ?? (/^set[A-Z]/u.test(op.name.split('.').at(-1)) ? 'skip' : 'fail');
+          if (error.code !== 'NO_OP' || policy !== 'skip') throw error;
+          await checkRevision(version);
+          // Preserve the step index. Never invent a bindable result for a skipped mutation.
+          receipts.push(undefined);
+          skippedNoop++;
+          continue;
+        }
         receipts.push(result);
         applied.push({ op: op.name, changeMode: receipt?.appliedChangeMode });
         // SDK 2.26 can keep stale match text across consecutive writes. Advance the
@@ -176,7 +215,7 @@ export async function bindDocument(client, doc, context = {}) {
       if (!checks.ok) fail('POSTCONDITION_FAILED', 'The modified document failed verification.', { checks });
       await checkRevision(version);
       if (verifyImpact) context.onImpact?.(verifyImpact);
-      return { version, applied, checks, after, ...(generated && { plan: generated }), ...(impact && { impact }) };
+      return { version, applied, skippedNoop, checks, after, ...(generated && { plan: generated }), ...(impact && { impact }) };
     } catch (error) {
       throw Object.assign(error, { details: { ...error.details, applied, lastVerifiedRevision: version } });
     }
@@ -193,10 +232,10 @@ export async function bindDocument(client, doc, context = {}) {
     const version = await revision();
     const result =
       name === 'catalog'
-        ? select(await catalog.describe(input), input.path)
+        ? await catalog.project(input)
         : name === 'audit'
           ? await verify(input.checks, input.details)
-          : await renderScope(context, (scope) => read(input, scope));
+          : await observe([input], (scope) => read(input, scope));
     await checkRevision(version);
     const chunk = input.chunk;
     if (chunk) {

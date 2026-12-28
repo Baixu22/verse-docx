@@ -15,9 +15,29 @@ function compare(id, expected, actual, sources) {
   const missing = [], different = [];
   for (const [key, target] of Object.entries(expected)) {
     if (actual[key] == null || Number.isNaN(actual[key])) missing.push(key);
-    else if (actual[key] !== target) different.push(key);
+    else if (key === 'alignment' ? alignment(actual[key]) !== alignment(target) : actual[key] !== target) different.push(key);
   }
   return { id, actual, sources, missing, different };
+}
+
+const alignment = (value) => value === 'justify' ? 'both' : value;
+function storyAlignment(root, pkg) {
+  const styles = children(pkg.parts.get('word/styles.xml'), 'style');
+  const lines = descendants(root, 'p');
+  const pageLines = lines.filter((p) => [...descendants(p, 'instrText').map(textOf),
+    ...descendants(p, 'fldSimple').map((f) => attr(f, 'instr'))].some((code) => /^\s*PAGE\b/iu.test(code)));
+  const values = new Set((pageLines.length ? pageLines : lines.filter((p) => text(p).trim())).map((p) => {
+    let props = child(p, 'pPr'), id = value(props, 'pStyle');
+    const seen = new Set();
+    while (id && !seen.has(id) && !value(props, 'jc')) {
+      seen.add(id);
+      const style = styles.find((s) => attr(s, 'styleId') === id);
+      props = child(style, 'pPr');
+      id = value(style, 'basedOn');
+    }
+    return value(props, 'jc');
+  }));
+  return values.size > 1 ? 'mixed' : [...values][0];
 }
 
 export function runningStories(pkg) {
@@ -43,7 +63,7 @@ export function runningStories(pkg) {
       const target = attr(relation, 'Target');
       const path = target && posix.resolve('/word', target).slice(1);
       const root = pkg.parts.get(path);
-      const own = ref ? { path, owner: index, text: root && text(root), pageField: root && [
+      const own = ref ? { path, owner: index, alignment: root && storyAlignment(root, pkg), text: root && text(root), pageField: root && [
         ...descendants(root, 'instrText').map(textOf), ...descendants(root, 'fldSimple').map((n) => attr(n, 'instr')),
       ].some((code) => /^\s*PAGE\b/iu.test(code)), missingRelation: !relation, missingPart: Boolean(relation) && !root } : previous.get(key) ?? { text: '', pageField: false };
       previous.set(key, own);
@@ -95,12 +115,18 @@ function typographyFix(nodeId, changed, expected, content, actual) {
   const faces = changed.filter((key) => ['ascii', 'eastAsia', 'hAnsi'].includes(key));
   const inline = {};
   if (faces.length) inline.rFonts = Object.fromEntries(faces.map((key) => [key, expected[key]]));
+  if (changed.includes('bold')) inline.bold = expected.bold;
   if (changed.includes('fontSizePt')) inline.fontSize = expected.fontSizePt;
   if (Object.keys(inline).length)
     return { op: 'format.apply', anchor: { blockId: nodeId, text: content }, args: { inline } };
   const indent = changed.filter((k) => k === 'left' || k === 'firstLine');
   if (indent.length) return { op: 'format.paragraph.setIndentation',
     args: { ...args, ...Object.fromEntries(indent.map((k) => [k, expected[k]])) } };
+  if (changed.includes('alignment') && ['left', 'right', 'center', 'both', 'justify'].includes(expected.alignment)) return { op: 'format.paragraph.setAlignment',
+    args: { ...args, alignment: expected.alignment === 'both' ? 'justify' : expected.alignment } };
+  const spacing = changed.filter((key) => key === 'before' || key === 'after');
+  if (spacing.length) return { op: 'format.paragraph.setSpacing',
+    args: { ...args, ...Object.fromEntries(spacing.map((k) => [k, expected[k]])) } };
   const lineRule = expected.lineRule ?? actual.lineRule;
   const line = expected.line ?? actual.line;
   if (changed.some((k) => k === 'line' || k === 'lineRule') && line && lineRule)
@@ -132,6 +158,9 @@ export function checkTypography(rule, pkg, sample) {
     };
     const apply = (props, origin, run) => {
       if (run) {
+        const bold = child(props, 'b');
+        if (bold && ['direct', 'defaults'].includes(origin)) assign('bold', on(bold), origin);
+        else if (on(bold)) assign('bold', !actual.bold, origin);
         const size = number(value(props, 'sz'));
         if (size !== undefined) assign('fontSizePt', size / 2, origin);
         const fonts = child(props, 'rFonts');
@@ -146,6 +175,8 @@ export function checkTypography(rule, pkg, sample) {
         }
       } else {
         const spacing = child(props, 'spacing'), ind = child(props, 'ind');
+        assign('alignment', value(props, 'jc'), origin);
+        for (const edge of ['before', 'after']) assign(edge, number(attr(spacing, edge)), origin);
         assign('line', number(attr(spacing, 'line')), origin);
         assign('lineRule', attr(spacing, 'lineRule'), origin);
         if (attr(ind, 'hanging') != null || attr(ind, 'hangingChars') != null) { delete actual.firstLine; delete actual.firstLineChars; }
@@ -183,6 +214,7 @@ export function checkTypography(rule, pkg, sample) {
       const pr = child(run, 'rPr');
       inherit(value(pr, 'rStyle'), new Set(), true);
       apply(pr, 'direct', true);
+      if (rule.args.properties?.bold !== undefined && actual.bold === undefined) assign('bold', false, 'default');
       const expected = sample ? { ...actual } : { ...rule.args.properties };
       if (!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(content)) delete expected.eastAsia;
       if (!/[\x21-\x7e]/u.test(content)) delete expected.ascii;

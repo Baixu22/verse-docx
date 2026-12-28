@@ -103,7 +103,7 @@ test('paragraph page flow is visible even with no change to text', async () => {
   const file = fixture('1-01-bold-italic');
   const { result, version } = await runFile(file, 'read', { op: 'verse.paragraphRepairPlan',
     args: { text: 'Bold and italic', patch: { flow: { pageBreakBefore: true } } } });
-  const response = await runFile(file, 'edit', { version, steps: result.steps, after: [
+  const response = await runFile(file, 'edit', { version, details: true, steps: result.steps, after: [
     { op: 'verse.find', args: { text: 'Bold and italic' }, path: 'total', expect: 1 },
   ] });
   assert.equal(response.changes.changedParagraphFlow, 1);

@@ -1,3 +1,6 @@
+import { deleteArgs, copyArgs, deleteSection, copySection } from './section-edits.mjs';
+import { applyThreeLine, threeLineArgs } from './table-format.mjs';
+import { select } from './audit.mjs';
 import { z } from 'zod';
 import { ruleArgs, ruleIndex } from './acceptance-contracts.mjs';
 import { fail, page, views } from './contracts.mjs';
@@ -8,26 +11,46 @@ import { tocArgs, insertToc } from './thesis-plan.mjs';
 
 // File and session ownership stays with the host. Revision is captured on the bound handle.
 const reserved = new Set(['doc', 'out', 'force', 'sessionId', 'expectedRevision', 'valueFile', 'dryRun']);
+const inlineHelp = {
+  target: 'Selection or use ref from a search.',
+  ref: 'Search result handle.ref.',
+  inline: 'Set properties or use null to clear them.',
+};
+function parameterSchema(op, param) {
+  const native = jsonSchema(param.schema, op.name === 'format.apply' && param.name === 'inline');
+  if (op.mode !== 'write' || !op.name.startsWith('tables.') || param.name !== 'target' ||
+      native?.properties?.kind?.const !== 'block') return native;
+  const index = { type: 'integer', minimum: 0 };
+  return { oneOf: [native, {
+    type: 'object', additionalProperties: false,
+    properties: { tableOrdinal: index, row: index, column: index },
+    required: ['tableOrdinal'], dependencies: { row: ['column'], column: ['row'] },
+    description: 'Zero-based body table. Specify both row and column for a cell. Resolved before the first step.',
+  }] };
+}
+
 const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
 
 // The SDK uses "json" for unknown values, including union branches. In JSON
 // Schema an unconstrained branch must not make its typed siblings mutually exclusive.
-function jsonSchema(schema) {
-  if (Array.isArray(schema)) return schema.map(jsonSchema);
+function jsonSchema(schema, inline = false) {
+  if (Array.isArray(schema)) return schema.map((entry) => jsonSchema(entry, inline));
   if (!schema || typeof schema !== 'object') return schema;
+  if (inline && schema.oneOf?.length === 2 && ['number', 'string', 'boolean'].includes(schema.oneOf[0].type) &&
+      schema.oneOf[1].type === 'json') return { type: [schema.oneOf[0].type, 'null'] };
   if (schema.type === 'json') {
     const { type, ...rest } = schema;
     return { ...rest, 'x-sdk-type': type };
   }
   const entries = Object.entries(schema).map(([key, value]) => [
-    key === 'oneOf' && value.some?.((branch) => branch.type === 'json') ? 'anyOf' : key, jsonSchema(value),
+    key === 'oneOf' && value.some?.((branch) => branch.type === 'json') ? 'anyOf' : key, jsonSchema(value, inline),
   ]);
   return Object.fromEntries(entries);
 }
 
 export async function createCatalog(client, doc) {
   const { operations } = await client.describe();
-  const caps = await doc.capabilities.get({});
+  const caps = doc && await doc.capabilities.get({});
   const entries = new Map();
   for (const [name, [description, schema]] of Object.entries(views)) {
     entries.set(name, { name, description, mode: 'read', schema });
@@ -35,21 +58,21 @@ export async function createCatalog(client, doc) {
   for (const { id, description, mutates } of operations) {
     if (!id.startsWith('doc.')) continue;
     const name = id.slice(4);
-    if (entries.has(name) || !own(caps.operations, name)) continue;
-    const cap = caps.operations[name];
+    if (entries.has(name) || (caps && !own(caps.operations, name))) continue;
+    const cap = caps ? caps.operations[name] : { available: true };
     if (!cap.available) continue;
     const parts = name.split('.');
     const method = parts.pop();
     let parent = doc;
     for (const key of parts) parent = own(parent, key) ? parent[key] : undefined;
-    if (typeof parent?.[method] !== 'function') continue;
+    if (doc && typeof parent?.[method] !== 'function') continue;
     entries.set(name, {
       name,
       description,
       id,
       mode: mutates ? 'write' : 'read',
       tracked: mutates ? cap.trackedSupport : undefined,
-      invoke: parent[method].bind(parent),
+      invoke: parent?.[method]?.bind(parent),
     });
   }
 
@@ -75,6 +98,22 @@ export async function createCatalog(client, doc) {
     });
   }
 
+  if (['tables.setBorders', 'tables.setBorder', 'tables.clearBorder', 'tables.clearShading', 'tables.setRowOptions', 'selection.extractOoxml'].every((name) => entries.has(name)))
+    entries.set('tables.applyThreeLine', {
+      name: 'tables.applyThreeLine', mode: 'write', schema: threeLineArgs,
+      description: 'Clear direct shading and conflicting borders, set top and bottom lines, header rule, repetition and optional run size.',
+      invoke: (params) => applyThreeLine(doc, params),
+    });
+  if (entries.has('blocks.delete')) entries.set('blocks.deleteSection', {
+    name: 'blocks.deleteSection', mode: 'write', schema: deleteArgs,
+    description: 'Delete through tables up to the next same or higher-level heading, exclusive.',
+    invoke: (args) => deleteSection(doc, args),
+  });
+  if (entries.has('create.paragraph') && entries.has('replace')) entries.set('blocks.copySection', {
+    name: 'blocks.copySection', mode: 'write', schema: copyArgs,
+    description: 'Copy standalone paragraphs and tables from a hash-bound source section into this revision.',
+    invoke: (args) => copySection(doc, args),
+  });
   entries.set('verse.insertToc', {
     name: 'verse.insertToc', mode: 'write', schema: tocArgs,
     description: '在指定标题前插入 Word 目录域。导出后用 toc.update 重建简单域的页码链接，再精确复查。',
@@ -108,7 +147,7 @@ export async function createCatalog(client, doc) {
           if (!own(ruleArgs, kind)) fail('UNKNOWN_PARAMETER', param);
           return { ...result, kind, parameters: z.toJSONSchema(ruleArgs[kind], { io: 'input' }) };
         }
-        const schema = name === 'verse.acceptance' ? op.schema.extend({ rules: ruleIndex })
+        const schema = name === 'verse.acceptance' ? op.schema.safeExtend({ rules: ruleIndex })
           : name === 'verse.submissionCheck' ? op.schema.extend({
             sources: z.array(op.schema.shape.sources.element.extend({ rules: ruleIndex })).min(1),
           }) : op.schema;
@@ -116,6 +155,7 @@ export async function createCatalog(client, doc) {
         if (param && !own(properties, param)) fail('UNKNOWN_PARAMETER', param);
         return { ...result, parameters: param ? properties[param] : properties, required };
       }
+      if (name === 'format.apply') result.description = 'Apply inline formatting. Use fontSize in points, null to clear a switch.';
       const params = await parameters(op);
       if (Object.hasOwn(formattedCreate, name)) {
         result.withFormatProfile = z.toJSONSchema(formattedCreate[name], { io: 'input' });
@@ -124,11 +164,11 @@ export async function createCatalog(client, doc) {
       if (param) {
         const detail = params.find((p) => p.name === param);
         if (!detail) fail('UNKNOWN_PARAMETER', param);
-        return { ...result, parameter: { ...detail, ...(detail.schema && { schema: jsonSchema(detail.schema) }) } };
+        return { ...result, parameter: { ...detail, ...(detail.schema && { schema: parameterSchema(op, detail) }) } };
       }
       const properties = Object.fromEntries(params.map((p) => [p.name, {
-        ...(p.description && { description: p.description }),
-        ...(p.schema ? jsonSchema(p.schema) : ['number', 'boolean', 'string', 'integer'].includes(p.type) ? { type: p.type } : {}),
+        ...(p.description && { description: name === 'format.apply' ? inlineHelp[p.name] ?? p.description : p.description }),
+        ...(p.schema ? parameterSchema(op, p) : ['number', 'boolean', 'string', 'integer'].includes(p.type) ? { type: p.type } : {}),
       }]));
       return { ...result, parameters: { type: 'object', properties, additionalProperties: false,
         required: params.filter((p) => p.required).map((p) => p.name) } };
@@ -183,5 +223,39 @@ export async function createCatalog(client, doc) {
     }
     return args;
   }
-  return { describe, lookup, validate };
+  async function project(input) {
+    if (input.ops && (input.op || input.search || input.param))
+      fail('INVALID_REQUEST', 'Use ops with optional mode and path.');
+    const defs = {};
+    function compact(value, key) {
+      if (!value || typeof value !== 'object') return value;
+      if (['story', 'in'].includes(key) && value.oneOf?.some((b) => b.properties?.kind?.const === 'story')) {
+        const { description, ...schema } = value;
+        if (!defs.story || JSON.stringify(defs.story) === JSON.stringify(schema)) {
+          defs.story = schema;
+          return { $ref: '#/$defs/story' };
+        }
+      }
+      if (['start', 'end'].includes(key) && value.oneOf?.some((b) => b.properties?.kind?.const === 'nodeEdge')) {
+        const point = compact({ oneOf: value.oneOf });
+        if (!defs.point || JSON.stringify(defs.point) === JSON.stringify(point)) {
+          defs.point = point;
+          return { $ref: '#/$defs/point' };
+        }
+      }
+      if (Array.isArray(value)) return value.map((v) => compact(v));
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, compact(v, k)]));
+    }
+    const one = async (op) => {
+      const value = await describe({ ...input, op });
+      return input.path ? select(value, input.path) : compact(value);
+    };
+    const result = input.ops ? { items: await Promise.all(input.ops.map(async (op) => {
+      const value = await one(op);
+      return input.path ? { op, value } : value;
+    })) } : await one(input.op);
+    if (Object.keys(defs).length) result.$defs = defs;
+    return result;
+  }
+  return { describe, project, lookup, validate };
 }

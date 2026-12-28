@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const rowGroups = [
-  'rows', 'checks', 'marginChecks', 'columnChecks', 'itemChecks', 'superscript',
+  'rows', 'checks', 'marginChecks', 'columnChecks', 'pageChecks', 'itemChecks', 'superscript',
   'images', 'sections', 'patternChecks', 'entries', 'fields',
 ];
 
@@ -107,7 +107,7 @@ export function encode(value, budget = 8000) {
     .filter((r) => r?.status).map(summarize) : [];
   const summary = {
     version: value.version, profilePath: value.profilePath, templatePath: value.templatePath, rulesPath: value.rulesPath,
-    status: value.status, code: value.code, message: value.message, output: value.output,
+    status: value.status, skippedNoop: value.skippedNoop, code: value.code, message: value.message, output: value.output,
     ok: data?.ok, passed: data?.passed, failed: data?.failed, unknown: data?.unknown,
     automatedOk: data?.automatedOk, unresolved: data?.unresolved, stageMissing: data?.stageMissing,
     missingRules: data?.missingRules, manualChecks: data?.manualChecks,
@@ -132,9 +132,17 @@ export function encode(value, budget = 8000) {
     summary.mode = data.mode;
     summary.description = data.description;
     summary.required = data.required ?? data.parameters.required;
-    summary.parameters = Object.keys(data.parameters.properties ?? data.parameters);
+    const fields = data.parameters.properties ?? data.parameters;
+    summary.parameters = Object.fromEntries(Object.entries(fields).map(([name, schema]) =>
+      [name, schema.type ?? schema.$ref ?? schema.enum ?? (schema.oneOf ? 'oneOf' : 'unknown')]));
+    if (fields.inline?.properties) summary.inline = fields.inline.properties;
+    summary.hint = 'Project a schema with path, e.g. parameters.properties.inline, or request --full.';
   }
+  if (Array.isArray(data?.items) && data.items.every((item) => item?.op && item?.parameters))
+    summary.items = data.items.map(({ op, mode, parameters }) => ({ op, mode, fields: Object.keys(parameters.properties ?? parameters) }));
   if (JSON.stringify(summary).length <= budget) return JSON.stringify(summary);
+  delete summary.inline;
+  delete summary.items;
   if (summary.operations) {
     // Share common prefixes so that a complete catalog fits even when the SDK exposes hundreds of names.
     summary.operations = Object.fromEntries(Object.entries(summary.operations).map(([mode, names]) => {

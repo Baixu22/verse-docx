@@ -1,9 +1,10 @@
-import { copyFile, link, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, link, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { SuperDocClient } from '@superdoc/sdk';
 import { fail, tools } from './contracts.mjs';
+import { createCatalog } from './catalog.mjs';
 import { bindDocument } from './session.mjs';
 import { inlineEvidence } from './views.mjs';
 import { collectBlocks } from './inventory.mjs';
@@ -40,7 +41,7 @@ function changedKeys(a, b) {
   );
 }
 
-function differences(from, to) {
+function differences(from, to, details) {
   const counts = {};
   for (const [key, v] of Object.entries(to.counts)) {
     if (v !== from.counts[key]) counts[key] = [from.counts[key], v];
@@ -55,17 +56,17 @@ function differences(from, to) {
   return {
     counts,
     changedBlocks: changed.length,
-    examples: changed.slice(0, 8),
+    ...(details && { examples: changed.slice(0, 8) }),
     reordered,
     changedRunRangesOrStyles: spans.length,
-    runExamples: spans.slice(0, 8),
+    ...(details && { runExamples: spans.slice(0, 8) }),
     changedListItems: lists.length,
-    listExamples: lists.slice(0, 8),
+    ...(details && { listExamples: lists.slice(0, 8) }),
     changedSections: sections.length,
-    sectionExamples: sections.slice(0, 8),
+    ...(details && { sectionExamples: sections.slice(0, 8) }),
     changedParagraphFlow: flow.length,
-    flowExamples: flow.slice(0, 8),
-    incompleteRunEvidence: from.inline.incomplete || to.inline.incomplete,
+    ...(details && { flowExamples: flow.slice(0, 8) }),
+    ...(details && { incompleteRunEvidence: from.inline.incomplete || to.inline.incomplete }),
   };
 }
 
@@ -82,7 +83,7 @@ async function editFile(client, source, input, dir) {
   if (finalizeOnly && !copy) fail('RENDER_SOURCE_MISSING', 'TOC finalization requires an existing DOCX.');
   const candidate = join(dir, 'candidate.docx');
   let verifyImpact;
-  const { applied, initial, modified, after, plan } = await withDoc(client, copy, async (doc, run) => {
+  const { applied, initial, modified, after, plan, skippedNoop = 0 } = await withDoc(client, copy, async (doc, run) => {
     const initial = await snapshot(doc);
     if (finalizeOnly) {
       if (input.before) {
@@ -94,18 +95,18 @@ async function editFile(client, source, input, dir) {
       return { applied: [], initial, modified: initial, after: input.after };
     }
     const { revision } = await doc.info();
-    const { applied, after, plan } = await run('edit', { ...input, finalize: undefined, version: String(revision), output: undefined });
+    const { applied, after, plan, skippedNoop } = await run('edit', { ...input, finalize: undefined, version: String(revision), output: undefined });
     const modified = await snapshot(doc);
     const saved = await doc.save({ out: candidate });
     if (!saved.saved) fail('SAVE_FAILED', 'SDK did not confirm the save.');
-    return { applied, initial, modified, after, plan };
+    return { applied, initial, modified, after, plan, skippedNoop };
   }, {
     sourceVersion: source ? input.version : undefined,
     deferExactPostconditions: true,
     onImpact: (verify) => { verifyImpact = verify; },
   });
 
-  const finalization = input.finalize && { tocPageNumbers: await refreshToc(candidate) };
+  const finalization = input.finalize && { tocPageNumbers: await refreshToc(candidate, undefined, input.finalize) };
   const version = await fingerprint(candidate);
   if (finalization && finalization.tocPageNumbers.sourceSha256 !== version)
     fail('STALE_CANDIDATE', 'The candidate changed after finalization.');
@@ -113,7 +114,7 @@ async function editFile(client, source, input, dir) {
     const { result: checks } = await run('audit', { checks: after, details: input.details });
     if (!checks.ok) fail('REOPEN_FAILED', 'Saved document failed verification.', checks);
     return { checks, final: await snapshot(doc), impact: await verifyImpact?.(doc) };
-  }, { sourceVersion: version });
+  }, { sourceVersion: version, engine: input.finalize?.engine });
   if ((await fingerprint(candidate)) !== version) fail('STALE_CANDIDATE', 'The candidate changed during verification.');
   if ((await fingerprint(source)) !== input.version) fail('STALE_SOURCE', 'The source changed during verification.');
   // Same-volume publication fails atomically if another writer claimed this filename.
@@ -121,15 +122,63 @@ async function editFile(client, source, input, dir) {
   return {
     status: input.output ? 'saved' : 'preview',
     sourceVersion: input.version,
-    applied,
+    applied, skippedNoop,
     ...(plan && { plan }),
     ...(impact && { impact }),
     ...(finalization && { finalization }),
     checks,
-    changes: differences(initial, final),
-    saveDifferences: differences(modified, final),
+    changes: differences(initial, final, input.details),
+    ...(initial.inline.incomplete || modified.inline.incomplete || final.inline.incomplete ? { incompleteRunEvidence: true } : {}),
+    saveDifferences: differences(modified, final, input.details),
     ...(input.output && { output: basename(input.output), version }),
   };
+}
+
+// A persistent owner only publishes explicitly audited revisions, never on EOF.
+export async function withSession(source, consume) {
+  const folder = await mkdtemp(join(tmpdir(), 'verse-session-'));
+  const client = new SuperDocClient({ stateDir: folder, startupTimeoutMs: 30000 });
+  try {
+    await client.connect();
+    const copy = source && join(folder, 'session.docx');
+    if (source) await copyFile(docx(source), copy);
+    const original = await fingerprint(copy);
+    await withDoc(client, copy, async (doc, run) => {
+      const ensure = async (version) => {
+        if (String((await doc.info()).revision) !== version) fail('STALE_REVISION', 'Read the current session revision.');
+        if ((await fingerprint(source)) !== original) fail('STALE_SOURCE', 'The source file changed.');
+      };
+      await consume(async (tool, request) => {
+        if (tool !== 'save') return run(tool, request);
+        const { version, output, after, finalize, ...rest } = request;
+        if (!output || !version || Object.keys(rest).length) fail('INVALID_REQUEST', 'Supply version, output, after and optional finalize.');
+        if (finalize) tools.edit[1].parse({ version, output, after, finalize });
+        const { checks } = tools.audit[1].parse({ checks: after });
+        await ensure(version);
+        const dest = docx(output);
+        const staging = await mkdtemp(join(dirname(dest), '.verse-export-'));
+        try {
+          const file = join(staging, 'snapshot.docx');
+          const data = await doc.export.toDocx({ mode: 'review-preserving' });
+          await writeFile(file, Buffer.from(data.contentBase64, 'base64'));
+          const finalization = finalize && await refreshToc(file, undefined, finalize);
+          const sha256 = await fingerprint(file);
+          const verified = await withDoc(client, file, (_, inspect) => inspect('audit', { checks }),
+            { sourceVersion: sha256, engine: finalize?.engine });
+          if (!verified.result.ok) fail('REOPEN_FAILED', 'The exported revision failed verification.', verified.result);
+          await ensure(version);
+          if (await fingerprint(file) !== sha256) fail('STALE_CANDIDATE', 'Export changed during verification.');
+          await link(file, dest);
+          return { status: 'saved', version, sha256, output: basename(dest), checks: verified.result, finalization };
+        } finally {
+          await rm(staging, { recursive: true, force: true, maxRetries: 3 });
+        }
+      });
+    });
+  } finally {
+    try { await client.dispose(); }
+    finally { await rm(folder, { recursive: true, force: true, maxRetries: 3 }); }
+  }
 }
 
 // A null source requests a blank document from the SDK.
@@ -143,6 +192,10 @@ export async function runFile(source, name, request = {}) {
     const client = new SuperDocClient({ stateDir: dir, startupTimeoutMs: 30000 });
     try {
       await client.connect();
+      if (name === 'catalog' && !source && (input.op || input.ops)) {
+        const catalog = await createCatalog(client);
+        return { version: 'new', result: await catalog.project(input) };
+      }
       if (name === 'edit') return await editFile(client, source, input, dir);
       const version = await fingerprint(source);
       const { result } = await withDoc(client, source, (_, run) => run(name, input), { sourceVersion: source ? version : undefined });
