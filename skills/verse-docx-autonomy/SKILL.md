@@ -28,7 +28,7 @@ $OutputEncoding = [Text.UTF8Encoding]::new($false)
 ## 选择入口
 
 - **新建**　将用户提供的材料按 `verse.compose` 的 `blocks` 和 `runs` 组织。用 `node $cli edit --new "@$VERSE_ROOT\apps\docx-agent\examples\compose.json"` 预演。学位论文见 `apps/docx-agent/examples/thesis-plan.json`。参考稿用 `verse.extractStyleProfile` 取样并导出母版，再用 `verse.profileToRules` 固定条件。
-- **改稿**　保存 `verse.overview` 回包的 `version`。按下表定位，核对影响范围。预演省略 `output`，再用相同版本和条件发布。三线表、公式、拆稿、目录和多轮 `node $cli session $inputDoc` 见[写入配方](references/repair-workflow.md)。
+- **改稿**　保存 `verse.overview` 回包的 `version`。按下表定位，核对影响范围。预演省略 `output`，再用相同版本和条件发布。三线表、公式、含图片及引用的章节迁移、目录和多轮 `node $cli session $inputDoc` 见[写入配方](references/repair-workflow.md)。
 - **协作与送审**　多人编辑见[协作与恢复](references/live-collab.md)。多来源规范和盲审见[送审](references/submission.md)。维护时按 `apps/docx-agent/README.md` 运行相关回归。
 
 ## 查找和定位

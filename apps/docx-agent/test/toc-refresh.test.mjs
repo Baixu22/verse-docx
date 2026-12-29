@@ -98,7 +98,10 @@ test('the file edit contract allows TOC finalization alone and rejects unbound r
   assert.ok(!contract.safeParse({ ...request, after: [{ ...after[0], bind: { includeEvidence: '0.x' } }] }).success);
 });
 
-test('file finalization repairs nine targets with Word and only publishes a verified candidate', { skip: !process.env.VERSE_TEST_WORD, timeout: 240000 }, async (t) => {
+for (const engine of ['word', 'libreoffice']) test('file finalization repairs nine native TOC targets with ' + engine, {
+  skip: !(engine === 'word' ? process.env.VERSE_TEST_WORD : process.env.VERSE_TEST_LIBREOFFICE), timeout: 540000,
+}, async (t) => {
+  const query = { ...exactTOC, args: { ...exactTOC.args, engine } };
   const dir = await folder(t);
   const source = join(dir, 'draft.docx');
   const file = join(dir, 'corrected.docx');
@@ -109,8 +112,8 @@ test('file finalization repairs nine targets with Word and only publishes a veri
   const { version } = await runFile(null, 'edit', {
     version: 'new', output: source, steps, after: [{ op: 'verse.toc', path: 'total', expect: 1 }],
   });
-  const request = { version, finalize, output: file, after };
-  const stale = await runFile(source, 'read', exactTOC);
+  const request = { version, finalize: { ...finalize, engine }, output: file, after };
+  const stale = await runFile(source, 'read', query);
   assert.ok(stale.result.results[0].evidence.entries.some((row) => row.pageMatch === false));
   await assert.rejects(runFile(source, 'edit', { ...request, version: 'stale' }), { code: 'STALE_SOURCE' });
   await assert.rejects(access(file), { code: 'ENOENT' });
@@ -121,7 +124,7 @@ test('file finalization repairs nine targets with Word and only publishes a veri
   assert.equal(savedVersion, result.sourceSha256);
   assert.equal(result.entryCount, 9);
   assert.ok(result.pdf.pages > 1);
-  const read = await runFile(file, 'read', exactTOC);
+  const read = await runFile(file, 'read', query);
   assert.equal(read.version, result.sourceSha256);
   assert.equal(read.result.ok, true, JSON.stringify(read.result));
   assert.deepEqual(read.result.results[0].evidence.entries.map((row) => row.text), headings);

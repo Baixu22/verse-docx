@@ -13,7 +13,7 @@ function romanPageNumber(value) {
   return total;
 }
 
-function pageNumberValue(value) {
+export function pageNumberValue(value) {
   const text = String(value ?? '').trim();
   if (/^[0-9]+$/u.test(text)) {
     const number = Number(text);
@@ -86,7 +86,7 @@ export function checkToc(rule, manifest) {
   });
   const checks = verifyPageTargets ? [...patternChecks, ...entries] : patternChecks;
   const failed = (required && !tables.length) || entries.length < minEntries || checks.some((c) => c.status === 'failed');
-  const unknown = checks.some((c) => c.status === 'unknown') || (verifyPageTargets && tables.some((t) => !t.entries.length));
+  const unknown = checks.some((c) => c.status === 'unknown') || (verifyPageTargets && tables.some((t) => !t.entries.length || t.complete === false));
   return acceptanceResult(rule, failed ? 'failed' : unknown ? 'unknown' : 'passed', 'Checked displayed TOC rows and requested targets.', {
     tocCount: tables.length, entryCount: entries.length, patternChecks, entries,
   });
@@ -104,7 +104,8 @@ export function referenceRows(fields, types, manifest) {
     return {
       ...field, ...referencePage(field, target), page: precise?.page,
       targetFound: manifest && (target === null ? undefined : Boolean(target)),
-      exact: precise && { index: precise.index, page: precise.page, result: precise.result, targetPage: target?.page },
+      exact: precise && { index: precise.index, page: precise.page, result: precise.result, targetPage: target?.page,
+        printedResult: precise.printedResult, complete: precise.complete },
     };
   });
 }
@@ -116,7 +117,7 @@ export function checkReferences(rule, fields, manifest) {
     const failed = !row.complete || !row.target || (args.requireListed && !row.listed) ||
       (args.requireCached !== false && !row.cached) || (!row.listed && row.targetFound === false) ||
       (needsPage && row.pageMatch === false);
-    const unknown = !row.targetFound || (needsPage && row.pageMatch === undefined);
+    const unknown = !row.targetFound || manifest?.diagnostics?.fieldsBalanced === false || (needsPage && row.pageMatch === undefined);
     return { ...row, status: failed ? 'failed' : unknown ? 'unknown' : 'passed' };
   });
   const unresolved = checks.filter((c) => c.status === 'failed').length;

@@ -79,13 +79,13 @@ function revise(files, manifest, entries) {
   const tree = xml.xml2js(source);
   const { tables, labels } = indexCaches(tree);
   if (tables.length !== manifest.toc.length || tables.some((rows, i) => rows.length !== manifest.toc[i].entries.length))
-    unsupported('Word rows do not correspond one-to-one to stored TOC page fields.');
+    unsupported('Rendered rows do not correspond one-to-one to stored TOC page fields.');
   const updates = [], replacements = new Map();
   for (const [index, field] of tables.flat().entries()) {
     const { target, tableIndex, index: entry, pageNumber: from, targetPageNumber, pageMatch } = entries[index];
     const row = { tableIndex, entry, target, from };
     if (field.target.toLowerCase() !== target.toLowerCase() || field.cache?.text.trim() !== from)
-      unsupported('Stored TOC target or cached page differs from Word.', row);
+      unsupported('Stored TOC target or cached page differs from the rendered evidence.', row);
     if (pageMatch) continue;
     if (field.locked) unsupported('Cannot change a locked TOC or page field.', row);
     const to = pageLabel(from, targetPageNumber);
@@ -139,7 +139,7 @@ export async function refreshToc(candidate, paginate = render, { maxPasses = 3, 
       const { evidence } = checkToc({ args: { verifyPageTargets: true } }, manifest);
       const { tocCount, entryCount, entries } = evidence;
       const unresolved = entries.find((row) => !row.titleMatch || row.pageMatch === undefined || row.targetPage > pdf.pages);
-      if (!tocCount || manifest.toc.some((table) => !table.entries.length) || unresolved)
+      if (!tocCount || manifest.toc.some((table) => !table.entries.length || table.complete === false) || unresolved)
         fail('TOC_UNVERIFIED', 'Each TOC must have rows with a unique matching heading and a known page.', { tocCount, entryCount, unresolved });
       const staticResult = manifest.toc[0]?.static && reviseStatic(bytes, entries);
       const files = !staticResult && unpack(bytes);

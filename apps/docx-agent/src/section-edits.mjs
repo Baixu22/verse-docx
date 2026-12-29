@@ -1,26 +1,12 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import xml from 'xml-js';
-import { z } from 'zod';
+import { remapFragmentIds } from './fragment-ids.mjs';
+import { importFragmentParts } from './fragment-parts.mjs';
 import { collectBlocks } from './inventory.mjs';
 import { sequence } from './mutations.mjs';
 import { fail } from './contracts.mjs';
-import { writeBlocks } from './compose.mjs';
-import { attr, child, children } from './package-evidence.mjs';
+import { attr, child, children, descendants } from './package-evidence.mjs';
 import { element, paragraphText, structure } from './docx-structure.mjs';
-
-const heading = z.string().trim().min(1);
-const selector = { heading, level: z.int().min(1).max(9).optional() };
-export const deleteArgs = z.strictObject(selector);
-export const splitArgs = z.strictObject({
-  ...selector, part: z.enum(['section', 'remainder']).default('section'),
-  start: z.int().nonnegative().optional().describe('Restart page numbering in the first exported section.'),
-});
-export const copyArgs = z.strictObject({
-  ...selector, source: z.strictObject({ data: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/) }),
-  target: z.strictObject({ kind: z.literal('block'), nodeType: z.enum(['heading', 'paragraph', 'table']), nodeId: heading }),
-  placement: z.enum(['before', 'after']).optional(),
-});
 
 function range(items, input, level, text) {
   const matches = items.flatMap((item, i) => level(item) >= 1 && level(item) <= 9 &&
@@ -120,18 +106,54 @@ export async function splitDocument(doc, input, context) {
   return { sourceSha256: digest(bytes), sha256: digest(output), blocks: selected.length, data: Buffer.from(output).toString('base64') };
 }
 
-export async function copySection(doc, { expectedRevision, source, target, placement, ...input }) {
+function insertionIndex(body, target, placement) {
+  const table = target.nodeType === 'table';
+  const matches = children(body, table ? 'tbl' : 'p').filter((node) => {
+    const id = attr(table ? descendants(node, 'p')[0] : node, 'paraId');
+    return id && target.nodeId === (table ? 'tbl:' : '') + id;
+  });
+  if (matches.length !== 1) fail('AMBIGUOUS_TARGET', 'Select a unique top-level paragraph or table from this revision.');
+  return body.elements.indexOf(matches[0]) + Number(placement !== 'before');
+}
+
+export function mergeSection(source, destination, input) {
+  const pkg = selectSection(source, input);
+  const dest = structure(destination);
+  const index = insertionIndex(dest.body, input.target, input.placement);
+  const nodes = pkg.blocks.slice(pkg.start, pkg.end);
+  for (const node of nodes) {
+    if (!['w:p', 'w:tbl', 'w:sdt', 'w:customXml', 'w:ins', 'w:del', 'w:bookmarkStart', 'w:bookmarkEnd'].includes(node.name))
+      fail('UNSUPPORTED_FRAGMENT', 'Unexpected section block: ' + node.name);
+    for (const props of descendants(node, 'pPr')) {
+      if (child(props, 'sectPr')) props.elements = children(props).filter((n) => n.name !== 'w:sectPr');
+    }
+  }
+  const fragment = { elements: nodes };
+  for (const kind of ['commentRangeStart', 'commentRangeEnd', 'commentReference']) {
+    for (const n of descendants(fragment, kind)) {
+      const id = attr(n, 'id');
+      const count = (root, key) => descendants(root, key).filter((el) => attr(el, 'id') === id).length;
+      if (!id || count(fragment, 'commentReference') !== 1 || count(fragment, 'commentRangeStart') !== count(fragment, 'commentRangeEnd') ||
+          count(pkg.body, 'commentRangeStart') !== count(fragment, 'commentRangeStart'))
+        fail('INCOMPLETE_FRAGMENT', 'A comment crosses the section boundary.');
+    }
+  }
+  remapFragmentIds(nodes, dest);
+  importFragmentParts(pkg, dest, nodes);
+  dest.body.elements.splice(index, 0, ...nodes);
+  return dest.pack();
+}
+
+export async function copySection(doc, { expectedRevision, source, ...input }, snapshot, applySnapshot) {
   const bytes = Buffer.from(source.data, 'base64');
   if (digest(bytes) !== source.sha256) fail('STALE_SOURCE', 'Source fragment hash mismatch.');
-  const { blocks, start, end } = selectSection(bytes, input);
-  const nodes = blocks.slice(start, end);
-  for (const p of nodes) {
-    const props = child(p, 'pPr');
-    if (props) props.elements = children(props).filter((n) => n.name !== 'w:sectPr');
-  }
-  const value = xml.js2xml({ elements: nodes }).replace(/ w14:(?:paraId|textId)="[^"]+"/gu, '');
-  if (nodes.some((n) => !['w:p', 'w:tbl'].includes(n.name)) ||
-      /\sr:|<w:(?:drawing|pict|object|numPr|comment\w*|footnoteReference|endnoteReference|bookmark\w*|hyperlink|fldChar|fldSimple|sdt|ins|del)\b/u.test(value))
-    fail('UNSUPPORTED_FRAGMENT', 'Use splitDocument to retain relationships, numbering, fields or review markup.');
-  return writeBlocks(doc, value, expectedRevision, target, placement);
+  const targets = (await collectBlocks(doc)).filter((b) => b.nodeId === input.target.nodeId && b.nodeType === input.target.nodeType);
+  if (targets.length !== 1) fail('AMBIGUOUS_TARGET', 'Select a single block in this revision.');
+  const destination = await snapshot(expectedRevision);
+  const data = mergeSection(bytes, destination, input);
+  if (String((await doc.info()).revision) !== expectedRevision) fail('STALE_REVISION', 'The document changed during the merge.');
+  // Owners that coordinate multiple writers can serialize the compare and replacement.
+  const receipt = applySnapshot ? await applySnapshot({ doc, version: expectedRevision, data }) : await doc.replaceFile(data);
+  if (!receipt?.replaced || receipt.document?.revision == null) fail('REPLACEMENT_FAILED', 'Missing document replacement receipt.');
+  return { success: true, appliedChangeMode: 'direct', document: receipt.document };
 }

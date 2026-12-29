@@ -1,4 +1,5 @@
-import { deleteArgs, copyArgs, deleteSection, copySection } from './section-edits.mjs';
+import { deleteArgs, copyArgs } from './section-contracts.mjs';
+import { deleteSection, copySection } from './section-edits.mjs';
 import { applyThreeLine, threeLineArgs } from './table-format.mjs';
 import { select } from './audit.mjs';
 import { z } from 'zod';
@@ -48,7 +49,7 @@ function jsonSchema(schema, inline = false) {
   return Object.fromEntries(entries);
 }
 
-export async function createCatalog(client, doc) {
+export async function createCatalog(client, doc, { snapshot, applySnapshot } = {}) {
   const { operations } = await client.describe();
   const caps = doc && await doc.capabilities.get({});
   const entries = new Map();
@@ -111,8 +112,8 @@ export async function createCatalog(client, doc) {
   });
   if (entries.has('create.paragraph') && entries.has('replace')) entries.set('blocks.copySection', {
     name: 'blocks.copySection', mode: 'write', schema: copyArgs,
-    description: 'Copy standalone paragraphs and tables from a hash-bound source section into this revision.',
-    invoke: (args) => copySection(doc, args),
+    description: 'Copy a hash-bound section with media, styles, lists, bookmarks, fields and review markup. Keep destination section settings.',
+    invoke: (args) => copySection(doc, args, snapshot, applySnapshot),
   });
   entries.set('verse.insertToc', {
     name: 'verse.insertToc', mode: 'write', schema: tocArgs,
@@ -148,7 +149,7 @@ export async function createCatalog(client, doc) {
           return { ...result, kind, parameters: z.toJSONSchema(ruleArgs[kind], { io: 'input' }) };
         }
         const schema = name === 'verse.acceptance' ? op.schema.safeExtend({ rules: ruleIndex })
-          : name === 'verse.submissionCheck' ? op.schema.extend({
+          : name === 'verse.submissionCheck' ? op.schema.safeExtend({
             sources: z.array(op.schema.shape.sources.element.extend({ rules: ruleIndex })).min(1),
           }) : op.schema;
         const { properties, required } = z.toJSONSchema(schema, { io: 'input' });

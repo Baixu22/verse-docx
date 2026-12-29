@@ -1,4 +1,4 @@
-import { splitArgs } from './section-edits.mjs';
+import { splitArgs } from './section-contracts.mjs';
 import { z } from 'zod';
 import { acceptanceRules } from './acceptance-contracts.mjs';
 import { thesisPlanSchema } from './thesis-plan.mjs';
@@ -295,22 +295,22 @@ export const views = {
     }),
   ],
   'verse.media': [
-    'Return normalized image evidence with accessibility properties, placement, anchor and optional exact Word page data.',
+    'Return normalized image evidence with accessibility properties, placement, anchor and optional exact page data.',
     z.strictObject({
-      ...pagination,
+      ...pagination, ...rendering,
       exact: z.boolean().default(false),
       includeData: z.boolean().default(true),
       timeoutMs: z.int().min(1000).max(600000).default(180000),
-    }),
+    }).refine(validEngine, 'Supply pdf with engine pdf.'),
   ],
   'verse.captions': [
     'Return normalized caption evidence with label, compound number text, paragraph location, image candidates and optional exact page data.',
     z.strictObject({
-      ...pagination,
+      ...pagination, ...rendering,
       label: id.optional(),
       exact: z.boolean().default(false),
       timeoutMs: z.int().min(1000).max(600000).default(180000),
-    }),
+    }).refine(validEngine, 'Supply pdf with engine pdf.'),
   ],
   'verse.toc': [
     'Return normalized table-of-contents entries and display configuration, using native SDK entries and optional rendered targets for fields or static hyperlinks.',
@@ -325,11 +325,11 @@ export const views = {
   'verse.crossReferences': [
     'Return normalized REF, PAGEREF and NOTEREF evidence with bookmark resolution, cached values and optional exact page comparisons.',
     z.strictObject({
-      ...pagination,
+      ...pagination, ...rendering,
       types: z.array(id).default(['REF', 'PAGEREF', 'NOTEREF']),
       exact: z.boolean().default(false),
       timeoutMs: z.int().min(1000).max(600000).default(180000),
-    }),
+    }).refine(validEngine, 'Supply pdf with engine pdf.'),
   ],
   'verse.paragraphRepairPlan': [
     'Generate safe paragraph-level SDK steps from text, style and property predicates. The plan does not mutate the document.',
@@ -397,7 +397,7 @@ export const views = {
   ],
   'verse.submissionCheck': [
     'Evaluate one delivery stage, required criteria, conflicting sources and pending manual review on the inspected version.',
-    submissionSchema,
+    submissionSchema.extend(rendering).refine(validEngine, 'Supply pdf with engine pdf.'),
   ],
 };
 

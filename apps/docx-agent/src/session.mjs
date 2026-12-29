@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveTableTargets } from './table-format.mjs';
@@ -44,7 +44,23 @@ function argumentsFrom({ args, bind }, receipts) {
 }
 
 export async function bindDocument(client, doc, context = {}) {
-  const catalog = await createCatalog(client, doc);
+  async function snapshot(version) {
+    if (!context.exportSnapshot && !doc.openResult?.collaboration) {
+      const result = await doc.export.toDocx({ mode: 'review-preserving' });
+      return Buffer.from(result.contentBase64, 'base64');
+    }
+    const folder = await mkdtemp(join(tmpdir(), 'verse-copy-'));
+    try {
+      const output = join(folder, 'current.docx');
+      if (context.exportSnapshot) await context.exportSnapshot({ doc, version, output });
+      else if (!(await doc.save({ out: output, mode: 'review-preserving' })).saved)
+        fail('SAVE_FAILED', 'The SDK did not confirm the snapshot.');
+      return await readFile(output);
+    } finally {
+      await rm(folder, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+  const catalog = await createCatalog(client, doc, { snapshot, applySnapshot: context.applySnapshot });
 
   async function read({ op: name, args, path, pick }, scope) {
     const op = catalog.lookup(name, 'read');

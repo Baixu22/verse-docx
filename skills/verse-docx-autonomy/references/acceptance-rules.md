@@ -33,7 +33,7 @@
 | 三线表 | `tableBorders` 验顶底线、首行下线和其余冲突线，`fontSizePt` 查文字运行的直设字号。`tableShading` 验表和格的直设底纹。按[写入配方](repair-workflow.md)合并结构和内容断言。 |
 | 纸张与页脚 | `sectionGeometry` 的 `pageWidth/pageHeight` 用英寸，省略 `sectionIndex` 检查所有节。A4 可填 8.26772 和 11.69291。`runningStories.items` 可检查 `alignment:"center"`，有 PAGE 时检查其所在段。 |
 | 正文与大纲 | `requiredText` 跨文档查禁用词时用 `scope:"document"` 且不限定 `regions`。`outline.order` 取 `any/subsequence/exact`。`paragraphFormat.items` 中选择条件用于筛选，需断言的属性放进 `properties`。 |
-| 分页 | `layout` 是估算。`pagination` 取真实物理页，从 1 起。仅核页数时显式传 `requireMappedBlocks:false`。`paginationLayout` 依赖 Word 的表格与节坐标。`repeatHeaderWhenSplit:true` 交叉检查跨页与表头定义，逐页视觉效果另查。 |
+| 分页 | `layout` 是估算。`pagination` 取真实物理页，从 1 起。仅核页数时显式传 `requireMappedBlocks:false`。`paginationLayout` 在 Word 查表格与节坐标，在 LibreOffice 或 PDF 查已定位的表格边界和节边界。`repeatHeaderWhenSplit:true` 核对表头定义，PDF 还要求每页数据上方有对应表头文字。定位不全时返回 `unknown`。 |
 
 ## 避免混用段落单位
 
@@ -48,7 +48,7 @@
 
 ## 渲染与印刷页码
 
-`verse.render`、`verse.toc` 的 `exact:true` 和 `verse.acceptance` 在 `args` 选引擎。默认 `word` 使用 Windows 桌面 Word。核对原生域、浮动图、跨页表格与分节锚点时选 Word。`libreoffice` 使用独立用户目录无界面导出。PDF 取证和印刷页码检查需 Python 与 PyMuPDF，程序位置可设 `VERSE_SOFFICE` 和 `VERSE_PYTHON`。不同引擎排版可能不同，回填与复核用同一引擎。
+`verse.render`、`verse.acceptance` 和 `verse.submissionCheck` 在 `args` 选引擎。`verse.toc`、`verse.media`、`verse.captions` 和 `verse.crossReferences` 加 `exact:true` 后也使用所选引擎。默认 `word` 使用 Windows 桌面 Word。`libreoffice` 使用独立用户目录无界面导出。PDF 取证和印刷页码检查需 Python 与 PyMuPDF，程序位置可设 `VERSE_SOFFICE` 和 `VERSE_PYTHON`。不同引擎排版可能不同，回填与复核用同一引擎。
 
 ```json
 {"op":"verse.acceptance","args":{"engine":"libreoffice","rules":[
@@ -65,7 +65,9 @@
 {"op":"verse.render","args":{"engine":"pdf","pdf":{"path":"<PDF绝对路径.pdf>","sourceSha256":"<DOCX的sha256>","sha256":"<PDF的sha256>"}},"pick":["engine","pageCount","pdf","diagnostics"]}
 ```
 
-PDF 按唯一文本行或大纲标题定位。查静态目录用 `toc.verifyPageTargets:true`，检查每条链接的书签、标题和页码。重复或跨行文本要核对映射覆盖，缺 Word 专属证据时改用 Word。
+LibreOffice 和外部 PDF 按唯一文本行、连续换行文本或大纲标题定位，结合 DOCX 中的书签、域和节定义核对目标。`toc.verifyPageTargets:true` 同时支持原生目录和静态超链接目录，逐项比较目标标题及印刷页码。`crossReferences` 检查 REF、PAGEREF 和 NOTEREF 的完整性、缓存及目标解析，PAGEREF 还核对目标页码。
+
+图片按解码像素摘要匹配到 PDF 坐标。导出时缩小的栅格图可按同比例缩略图误差匹配，回包标注 `evidence` 和 `meanSquaredError`。源图及 PDF 出现位置均须唯一，相似图和重复图保留为待核。`imageAnchors` 结合相邻图题检查同页及上下位置。表格使用完整边界行或唯一整表文本定位，跨页表额外量取重复表头。节只使用已定位的边界内容，缺失页坐标时返回 `unknown`。裁剪、旋转、矢量图或文字重复导致无法定位时，可选 Word 再取证。
 
 ## 读报告
 

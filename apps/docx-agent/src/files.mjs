@@ -97,7 +97,7 @@ async function editFile(client, source, input, dir) {
     const { revision } = await doc.info();
     const { applied, after, plan, skippedNoop } = await run('edit', { ...input, finalize: undefined, version: String(revision), output: undefined });
     const modified = await snapshot(doc);
-    const saved = await doc.save({ out: candidate });
+    const saved = await doc.save({ out: candidate, mode: 'review-preserving' });
     if (!saved.saved) fail('SAVE_FAILED', 'SDK did not confirm the save.');
     return { applied, initial, modified, after, plan, skippedNoop };
   }, {

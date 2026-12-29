@@ -62,11 +62,13 @@
 {"op":"sections.splitDocument","args":{"heading":"附录","level":1,"part":"section","start":1,"version":"<sha256>","output":"<附录绝对路径.docx>"}}
 ```
 
-2. 迁入另一稿的普通段落和表格时，在目标稿的 `steps` 加入下列步骤。源哈希填导出件的 `result.sha256`，目标版本用目标稿的 `version`。片段沿用目标节。图片关系、域、编号、修订、批注等复杂内容用整节导出保留。MCP 和绑定句柄用 `source.data` 传 Base64，拆分结果也以内联 `data` 返回。
+2. 迁入另一稿的章节时，在目标稿的 `steps` 加入下列步骤。支持段落、表格、图片、图表及关联工作簿、样式、编号、脚尾注、书签、域、修订和批注线程。源哈希填导出件的 `result.sha256`，目标版本用目标稿的 `version`。目标位置须为顶层段落、标题或表格。片段沿用目标稿的节设置和主题，重名样式、书签及其他标识会重映射，内部引用随之更新。MCP、`runFile` 和绑定句柄用 `source.data` 传 Base64，拆分结果也以内联 `data` 返回。
 
 ```json
 {"op":"blocks.copySection","args":{"heading":"附录","source":{"path":"<附录绝对路径.docx>","sha256":"<附录sha256>"},"placement":"before","target":{"kind":"block","nodeType":"heading","nodeId":"<目标标题ID>"}}}
 ```
+
+迁入前校验包关系、域和书签配对。跨出选区的书签范围、批注范围或不完整修订范围会报 `INCOMPLETE_FRAGMENT`，缺失附件报 `INCOMPLETE_PACKAGE`。引用选区外书签时，目标稿须存在唯一同名书签。绑定自定义 XML 数据的内容控件会报 `UNSUPPORTED_FRAGMENT`。迁入后重读块地址，复查文字、表、图片和引用，再保存重开验收。共享文档的快照与替换接口见[协作与恢复](live-collab.md)。
 
 3. 迁入件验收后，源稿如需删除此节，用 `{"op":"blocks.deleteSection","args":{"heading":"附录","level":1}}`。该操作按块倒序删除并核对剩余块顺序。原生 `blocks.deleteRange` 跨表可能失败。用 `after` 断言被移除的特征文字计数为 0，复查相邻标题、目录和节编号。
 

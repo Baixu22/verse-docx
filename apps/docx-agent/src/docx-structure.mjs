@@ -25,6 +25,11 @@ export const element = (name, attrs = {}, elements = []) => ({
   attributes: Object.fromEntries(Object.entries(attrs).map(([k, v]) => ['w:' + k, String(v)])),
 });
 export const paragraphText = (node) => descendants(node, 't').map(textOf).join('').trim();
+export function serializeXml(tree) {
+  return xml.js2xml(tree, { attributeValueFn: (_, key, name, el) => String(el.attributes[key])
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;') });
+}
+
 export function structure(bytes) {
   const files = unpack(bytes);
   function parse(name) {
@@ -54,8 +59,8 @@ export function structure(bytes) {
     }
   }
   function pack() {
-    files[main] = strToU8(xml.js2xml(tree));
+    files[main] = strToU8(serializeXml(tree));
     return zipSync(files, { level: 3 });
   }
-  return { body, level, pack };
+  return { body, level, pack, files, root: child(tree, 'document') };
 }

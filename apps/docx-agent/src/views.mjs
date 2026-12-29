@@ -11,6 +11,7 @@ import { extractStyleProfile, profileToRules } from './style-profile.mjs';
 import { readPackage, storyText, child as xmlChild, children as xmlChildren, descendants as xmlDescendants, attr as xmlAttr } from './package-evidence.mjs';
 import { checkCaptions, checkCitations, checkNumbering } from './numbering.mjs';
 import { compileThesisPlan } from './thesis-plan.mjs';
+import { fieldTarget } from './field-structure.mjs';
 import { checkImages } from './image-checks.mjs';
 import { parseCaptionText } from './renderer.mjs';
 import { checkReferences, checkToc, referenceRows, renderedToc } from './target-checks.mjs';
@@ -560,12 +561,16 @@ async function media(doc, input, context = {}) {
   const native = !first.page && Array.isArray(first.items) && first.items.length === first.total && !first.hasMore && first.next == null
     ? first.items : (await collect((w) => w.offset ? doc.images.list(w) : first)).items;
   const blocks = input.blocks ?? await extractedBlocks(doc);
-  const exact = input.exact ? input.render ?? await context.render(blocks, { timeoutMs: input.timeoutMs }) : undefined;
+  const exact = input.exact ? input.render ?? await context.render(blocks, { engine: input.engine, pdf: input.pdf, timeoutMs: input.timeoutMs }) : undefined;
   const inline = native.every((img) => img.address?.placement === 'inline') &&
     exact?.images?.length === native.length && exact.images.every((img) => img.kind === 'inline');
   const items = native.map((image, index) => {
     const properties = image.properties ?? {};
-    const exactImage = inline ? exact.images[index] : undefined;
+    const rid = /^img:\d+:word_document\.xml:(.+)$/u.exec(image.sdImageId ?? '')?.[1];
+    const candidates = exact?.images?.filter((r) => (r.relationshipId && r.relationshipId === rid) ||
+      (r.anchorNodeId && image.anchorRef?.blockId === r.anchorNodeId));
+    const exactImage = candidates?.length === 1 ? candidates[0]
+      : inline && !['libreoffice', 'pdf'].includes(exact?.engine) ? exact.images[index] : undefined;
     const alt = String(properties.description ?? '').trim() || String(properties.alt ?? '').trim();
     const placeholderAlt = /^(?:picture|image|图片|图像)\s*\d*$/iu.test(alt);
     const blockId = image.anchorRef?.blockId;
@@ -592,6 +597,8 @@ async function media(doc, input, context = {}) {
         exact: {
           index: exactImage.index,
           kind: exactImage.kind,
+          evidence: exactImage.evidence,
+          meanSquaredError: exactImage.meanSquaredError,
           page: exactImage.page,
           paragraphIndex: exactImage.paragraphIndex,
           anchorNodeId: exactImage.anchorNodeId,
@@ -616,7 +623,7 @@ async function media(doc, input, context = {}) {
     total: items.length,
     items: items.slice(input.offset, input.offset + input.limit),
     next: input.offset + input.limit < items.length ? input.offset + input.limit : undefined,
-    source: input.exact ? 'sdk.images.list + Microsoft Word COM' : 'sdk.images.list',
+    source: input.exact ? 'sdk.images.list + ' + exact.engine : 'sdk.images.list',
   };
 }
 
@@ -644,7 +651,7 @@ async function captions(doc, input, context = {}) {
   const blocks = await extractedBlocks(doc);
   let exact;
   if (input.exact) {
-    exact = await context.render(blocks, { timeoutMs: input.timeoutMs });
+    exact = await context.render(blocks, { engine: input.engine, pdf: input.pdf, timeoutMs: input.timeoutMs });
   }
   const exactByNode = new Map((exact?.captions ?? []).map((item) => [item.nodeId, item]));
   const rows = native.map((item, index) => {
@@ -667,15 +674,20 @@ async function captions(doc, input, context = {}) {
       leftPt: precise?.leftPt,
       topPt: precise?.topPt,
       imageCandidates: precise?.imageCandidates ?? [],
-      source: precise ? 'sdk.captions.list + Microsoft Word COM' : 'sdk.captions.list',
+      source: precise ? 'sdk.captions.list + ' + exact.engine : 'sdk.captions.list',
     };
   });
+  for (const item of exact?.captions ?? []) {
+    if (rows.some((row) => row.nodeId === item.nodeId)) continue;
+    rows.push({ ...item, label: item.prefix, source: exact.engine });
+  }
+  if (exact) rows.sort((a, b) => (a.paragraphIndex ?? Infinity) - (b.paragraphIndex ?? Infinity));
   const filtered = rows.filter((row) => !input.label || row.label.toLowerCase() === input.label.toLowerCase());
   return {
     total: filtered.length,
     items: filtered.slice(input.offset, input.offset + input.limit),
     next: input.offset + input.limit < filtered.length ? input.offset + input.limit : undefined,
-    source: input.exact ? 'sdk.captions.list + Microsoft Word COM' : 'sdk.captions.list',
+    source: input.exact ? 'sdk.captions.list + ' + exact.engine : 'sdk.captions.list',
     ...(exact && { exact: true, pageCount: exact.pdf?.pages ?? exact.pages?.length ?? 0 }),
   };
 }
@@ -695,8 +707,8 @@ async function toc(doc, input, context = {}) {
     exact = await context.render(await extractedBlocks(doc), { engine: input.engine, pdf: input.pdf, includeRawParagraphs: true, includeRawRelations: true, timeoutMs: input.timeoutMs });
   }
   const exactItems = exact ? renderedToc(exact) : [];
-  if (!native.length && exactItems[0]?.static) return {
-    ...page(exactItems.map((item) => ({ static: true, entryCount: item.entries.length,
+  if (!native.length && exactItems.length) return {
+    ...page(exactItems.map((item) => ({ static: !!item.static, instruction: item.instruction, entryCount: item.entries.length,
       entries: input.includeEntries ? item.entries : undefined })), input),
     source: exact.engine, exact: true, pageCount: exact.pdf.pages,
   };
@@ -727,7 +739,7 @@ async function crossReferences(doc, input, context = {}) {
   const inventory = await fieldInventory(doc, fullWindow);
   const fields = inventory.items;
   const exact = input.exact ? await context.render(await extractedBlocks(doc), {
-    includeRawRelations: true, timeoutMs: input.timeoutMs,
+    engine: input.engine, pdf: input.pdf, includeRawRelations: true, timeoutMs: input.timeoutMs,
   }) : undefined;
   const rows = referenceRows(fields, input.types, exact);
   return {
@@ -735,7 +747,7 @@ async function crossReferences(doc, input, context = {}) {
     items: rows.slice(input.offset, input.offset + input.limit),
     next: input.offset + input.limit < rows.length ? input.offset + input.limit : undefined,
     fieldCoverage: inventory.coverage,
-    source: input.exact ? 'sdk.fields.list + sdk.bookmarks.list + Microsoft Word COM' : 'sdk.fields.list + sdk.bookmarks.list',
+    source: input.exact ? 'sdk.fields.list + sdk.bookmarks.list + ' + exact.engine : 'sdk.fields.list + sdk.bookmarks.list',
   };
 }
 
@@ -1215,11 +1227,6 @@ function relationNode(nodes, id, type, data) {
 
 function relationEdge(edges, source, target, type, status = 'resolved', data) {
   edges.push({ source, target, type, status, ...data });
-}
-
-function fieldTarget(instruction) {
-  const match = /^\s*(?:REF|PAGEREF|NOTEREF)\s+(?:"([^"]+)"|([^\s\\"]+))/i.exec(instruction ?? '');
-  return match?.[1] ?? match?.[2];
 }
 
 async function optionalList(fn, diagnostics, name) {
@@ -1727,9 +1734,10 @@ export const readers = {
   'verse.tables': tables,
   'verse.acceptance': acceptance,
   'verse.submissionCheck': async (doc, input, context) => {
-    const compiled = compileProfile(input);
+    const { engine, pdf, ...profile } = input;
+    const compiled = compileProfile(profile);
     const rows = compiled.rules.length
-      ? (await acceptance(doc, { rules: compiled.rules, includeEvidence: true }, context)).results : [];
+      ? (await acceptance(doc, { engine, pdf, rules: compiled.rules, includeEvidence: true }, context)).results : [];
     return profileResult(compiled, rows);
   },
   'verse.paragraphRepairPlan': paragraphRepairPlan,

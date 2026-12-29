@@ -105,7 +105,7 @@ node apps/docx-agent/cli.mjs read '组合稿.docx' '@apps/docx-agent/examples/su
 | `verse.paragraphs` | `text`、`regex`、`styleId`、`type`、`tableOrdinal`、`includeProperties` | 返回段落和标题的文本、样式、表格坐标、直接属性、生效属性、样式属性和文档默认值，适合做精确的段落规则匹配 |
 | `verse.tables` | `tableOrdinal`、`includeCells` | 枚举逻辑表格，返回行列覆盖、空单元格、文本和父表坐标。可写地址见 `tableNodeId`、`cellNodeId`，嵌套表等未映射的地址返回 `null` |
 | `verse.fields` | `fieldType`、`story`、`target`、`requireTarget` | 统一返回域类型、指令、缓存结果、目标书签、完整性和目标解析状态，减少 Agent 解析原始域 XML 的需要 |
-| `verse.media` | `exact`、`includeData` | 返回图片的 alt 文本、占位 alt、题注、布局、锚定段落和可选 Word COM 精确页码。关闭 `exact` 时使用 SDK 图片清单和文档题注顺序，避免不必要的 COM 启动 |
+| `verse.media` | `exact`、`engine`、`includeData` | 返回图片的 alt 文本、占位 alt、题注、布局、锚定段落和可选精确页码。支持 Word、LibreOffice 和外部 PDF，匹配方式和缩放误差随页级证据返回 |
 | `verse.captions` | `label`、`exact` | 返回题注标签、复合编号文本、题注段落、图片候选和可选精确页码。编号保留 `3-1` 这类原始文本 |
 | `verse.toc` | `exact`、`includeEntries` | 返回目录配置、目录项、显示页码和可选的正文目标页，避免 Agent 解析目录域的原始指令 |
 | `verse.crossReferences` | `types`、`exact` | 返回 REF、PAGEREF 和 NOTEREF 的目标、缓存值、书签解析和可选页码比较 |
@@ -180,12 +180,15 @@ node examples/thesis/verify-opening-report.mjs `
 
 - `verse.tables` 返回 `tableNodeId` 和 `cells[].cellNodeId`。格内段落在 `blockIds`。以现有表为目标可写 `target:{tableOrdinal:0}`，指定格时补 `row,column`。坐标从 0 起，在批次开始时解析。新建表用回执绑定。
 - `tables.applyThreeLine` 处理直接边框、底纹、首行重复和可选的表内文字字号。用 `tableBorders`、`tableShading`、`tableStructure` 查保存包。按大纲拆稿用 `read` 的 `sections.splitDocument`，跨表删节和复制片段用 `blocks.deleteSection`、`blocks.copySection`。详见[写入配方](../../skills/verse-docx-autonomy/references/repair-workflow.md)。
+- `blocks.copySection` 迁移所选章节及其图片、图表附件、样式、编号、脚尾注、书签、域、修订和批注线程。目标节设置及主题沿用目标稿。标识冲突会重映射，内部引用同步更新，缺失依赖和不完整范围在替换前报错。文件编辑保存重开验收，共享句柄通过 SDK 替换同步给同伴。
 - `edit` 或单步支持 `onNoop:"skip"|"fail"`，单步优先。原生方法末段为 `set*` 时默认跳过修订号未变的 `NO_OP`，其他操作默认失败。回包给出 `skippedNoop`，跳过的步骤不提供绑定值。差异样本由 `details:true` 开启。
 - `node $cli session $inputDoc` 每行接收 `{"tool":"read","request":{"op":"verse.overview"}}` 这类请求，共用修订号和副本。显式 `save` 接收 `version,output,after` 及可选 `finalize`，重开验收后发布。EOF 丢弃未导出的改动。文件模式用 SHA-256，会话用修订号。
 
 ### 精确分页和对象锚点
 
-`verse.render`、`verse.toc` 和 `verse.acceptance` 在 `args` 选 `engine`。选 `libreoffice` 用独立用户目录转换，选 `pdf` 传 `pdf:{sourceSha256,sha256,data}`，本地 CLI 可用 `path` 代替 Base64 的 `data`。PDF 取证使用 Python 和 PyMuPDF，可设 `VERSE_SOFFICE`、`VERSE_PYTHON`。PDF 提供页数、唯一行坐标和大纲定位，`footerPageNumbers` 核对印刷数字。Word 专有的表格跨页、图片和域证据需选择 Word。单位和示例见[验收速查卡](../../skills/verse-docx-autonomy/references/acceptance-rules.md)。
+`verse.render`、`verse.acceptance`、`verse.submissionCheck` 及启用 `exact:true` 的目录、图片、题注、交叉引用视图在 `args` 选 `engine`。选 `libreoffice` 用独立用户目录转换，选 `pdf` 传 `pdf:{sourceSha256,sha256,data}`，本地 CLI 可用 `path` 代替 Base64 的 `data`。PDF 取证使用 Python 和 PyMuPDF，可设 `VERSE_SOFFICE`、`VERSE_PYTHON`。
+
+LibreOffice 和外部 PDF 提供物理页坐标、换行文本及大纲定位，结合保存包检查目录目标、PAGEREF 页码、图片与图题位置、表格起止页、逐页重复表头和节边界。图片使用解码像素摘要或唯一缩略图匹配，缩放匹配返回误差值。重复或相似对象无法唯一匹配时保留 `unknown`。`footerPageNumbers` 核对印刷数字。单位、映射条件及示例见[验收速查卡](../../skills/verse-docx-autonomy/references/acceptance-rules.md)。
 
 `verse.render` 默认使用 Word COM 只读取证。它不依赖某个学校模板，返回真实页数、页面尺寸、段落到页的映射、书签、域、目录、题注、内嵌图片和浮动图片。`verse.acceptance` 会在同一轮复用渲染结果，交叉引用或目录需要额外原始证据时一次性加载对应故事范围和段落信息。
 
@@ -335,6 +338,8 @@ const run = await bindDocument(client, doc, {
 
 实时协作使用句柄的修订号。调用 `run('edit', plan)` 直接修改共享文档，保存由宿主处理。每步检查当前版本；失败不自动回滚，已经同步的步骤会保留。用 `details.applied` 核对已确认的前缀，`details.lastVerifiedRevision` 仅表示最后确认的版本，不是重试令牌。重新读取当前内容和版本，仅为剩余修改重新定位、规划及验收，切勿替换版本号后重放整个请求。需要独立文件预演时使用 `runFile(source, 'edit', plan)`。
 
+跨文档章节复制会在导出后复查修订，再调用 SDK `replaceFile` 同步迁入包。宿主可传 `applySnapshot({doc,version,data})`，将期望修订比较和替换纳入覆盖所有写入方的同一调度，并返回替换回执。SDK 默认替换接口不提供原子的期望修订参数。复制后应重新读取块 ID，协作接入条件见[协作与恢复](../../skills/verse-docx-autonomy/references/live-collab.md)。
+
 ## 回归检查
 
 本次[验收记录](THESIS-VALIDATION.md)列出组合稿、协作导出、旧稿、长稿和语料结果，以及仍需人工核对的项目。
@@ -356,7 +361,7 @@ $env:VERSE_TEST_WORD = '1'
 pnpm --filter @verse/docx-agent test
 ```
 
-另设 `VERSE_TEST_PDF=1` 可验证外部 PDF 哈希、坐标和页脚页码，需要 Python、python-docx 与 PyMuPDF。启用 `VERSE_TEST_LIBREOFFICE=1` 可用 LibreOffice 和 PyMuPDF 实测跨页目录的生成、回填和复验。
+另设 `VERSE_TEST_PDF=1` 可验证外部 PDF 哈希、图片坐标、缩放匹配、重复对象、表格和节边界以及页脚页码，需要 Python、python-docx 与 PyMuPDF。启用 `VERSE_TEST_LIBREOFFICE=1` 可实测跨页目录的生成、回填、重复表头及图题位置。复杂章节迁移还覆盖包依赖、连续复制、SDK 保存重开和双客户端同步。
 
 如需同时验证杭州电子科技大学计算机类和管理类模板，把两份原件分别命名为 `hdu-computing.docx` 和 `hdu-management.docx`，在测试前将 `VERSE_TEMPLATE_DIR` 设为所在目录的绝对路径。测试在临时副本中编辑，重开后复查分节属性并核对原件哈希。
 

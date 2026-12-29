@@ -62,7 +62,7 @@ async function prepareLocal(input, tool) {
   }
   const checks = tool === 'read' ? [input] : [...(input.checks ?? []), ...(input.before ?? []), ...(input.after ?? [])];
   for (const { op, args } of checks) {
-    if (['verse.acceptance', 'verse.render', 'verse.toc'].includes(op) && args?.pdf?.path) {
+    if (['verse.acceptance', 'verse.render', 'verse.toc', 'verse.captions', 'verse.media', 'verse.crossReferences', 'verse.submissionCheck'].includes(op) && args?.pdf?.path) {
       if (args.pdf.data) throw new Error('Supply pdf.path or pdf.data.');
       args.pdf.data = await readFile(localPath(args.pdf.path, ['.pdf']), 'base64');
       delete args.pdf.path;

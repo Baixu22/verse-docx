@@ -29,15 +29,18 @@ test('PAGEREF uses each saved result and rejects a stale cache even for a listed
   assert.equal(check({ ...row, cached: 'IIII' }), 'unknown');
 });
 
-test('Word distinguishes five displayed rows from TC fields and reports 99 against page 1', { skip: !process.env.VERSE_TEST_WORD }, async () => {
+for (const engine of ['word', 'libreoffice']) test(engine + ' distinguishes five TOC rows from TC fields and detects cached 99 against page 1', {
+  skip: !(engine === 'word' ? process.env.VERSE_TEST_WORD : process.env.VERSE_TEST_LIBREOFFICE), timeout: 240000,
+}, async () => {
   const check = async (name, kind, args) => {
     const file = fileURLToPath(new URL(name, import.meta.url));
-    return (await runFile(file, 'read', { op: 'verse.acceptance', args: { evidenceMode: 'full', rules: [{ id: kind, kind, args }] } })).result.results[0];
+    return (await runFile(file, 'read', { op: 'verse.acceptance', args: { engine, evidenceMode: 'full', rules: [{ id: kind, kind, args }] } })).result.results[0];
   };
   const refs = await check('../../../.cache/verse-docx-fixtures/wrong-page.docx', 'crossReferences', { requireListed: true });
   assert.equal(refs.status, 'failed', JSON.stringify(refs));
   assert.equal(refs.evidence.fields[0].targetPage, 1);
   assert.equal(refs.evidence.fields[0].displayedPageNumber, 99);
+  if (engine === 'libreoffice') assert.equal(refs.evidence.fields[0].exact.printedResult, '1');
   const toc = await check('../../docs/public/fixtures/word-compatibility/9-05-table-of-contents.docx', 'toc', { verifyPageTargets: true });
   assert.equal(toc.evidence.entryCount, 5, JSON.stringify(toc));
   assert.deepEqual(toc.evidence.entries.map((e) => e.status), ['passed', 'passed', 'passed', 'passed', 'unknown']);
